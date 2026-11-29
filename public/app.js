@@ -28,7 +28,8 @@ const state = {
   preview: null,
   history: [],
   future: [],
-  movingHistory: false
+  movingHistory: false,
+  extraSteps: 0
 };
 
 const $ = (id) => document.getElementById(id);
@@ -110,7 +111,7 @@ function loadGoogle(key) {
     }
     window.__ospMapReady = () => resolve();
     const script = document.createElement("script");
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&callback=__ospMapReady`;
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&callback=__ospMapReady&v=3&loading=async`;
     script.async = true;
     script.onerror = () => reject(new Error("Google Maps could not be loaded. Check the API key restrictions."));
     document.head.appendChild(script);
@@ -164,39 +165,125 @@ function label(xType) {
   })[xType] || xType;
 }
 
+function displayZoom() {
+  return Math.round((state.map && state.map.getZoom()) || 0) + (state.extraSteps || 0);
+}
+
+function extraScale() {
+  return 2 ** (state.extraSteps || 0);
+}
+
+function applyExtraZoom() {
+  const mapEl = $("map");
+  const gm = mapEl && mapEl.querySelector(".gm-style");
+  const factor = extraScale();
+  if (gm) {
+    gm.style.transition = "transform 0.28s ease-out";
+    gm.style.transformOrigin = "center center";
+    gm.style.transform = factor > 1 ? `scale(${factor})` : "scale(1)";
+  }
+  if (mapEl) mapEl.style.overflow = "hidden";
+  $("zoom-level").textContent = String(displayZoom());
+}
+
+function extraLatLng(event) {
+  const extra = extraScale();
+  if (extra <= 1 || !event || !event.domEvent || !state.map) return event.latLng;
+  const proj = state.proj && state.proj.getProjection && state.proj.getProjection();
+  if (!proj) return event.latLng;
+  const rect = state.map.getDiv().getBoundingClientRect();
+  const cx = rect.width / 2;
+  const cy = rect.height / 2;
+  const x = cx + (event.domEvent.clientX - rect.left - cx) / extra;
+  const y = cy + (event.domEvent.clientY - rect.top - cy) / extra;
+  return proj.fromContainerPixelToLatLng(new google.maps.Point(x, y));
+}
+
+let extraZoomLock = 0;
+function stepMapZoom(delta) {
+  if (!state.map) return;
+  const gZoom = Math.round(state.map.getZoom() || 0);
+  const extra = state.extraSteps || 0;
+  if ((gZoom >= 22 || extra > 0) && Date.now() - extraZoomLock < 280) return;
+  if (delta > 0) {
+    if (gZoom < 22) {
+      state.map.setZoom(gZoom + 1);
+      return;
+    }
+    if (extra >= 4) return;
+    extraZoomLock = Date.now();
+    state.extraSteps = extra + 1;
+    applyExtraZoom();
+    return;
+  }
+  if (extra > 0) {
+    extraZoomLock = Date.now();
+    state.extraSteps = extra - 1;
+    applyExtraZoom();
+    return;
+  }
+  state.map.setZoom(Math.max(3, gZoom - 1));
+}
+
 function initMap() {
   const bounds = boundsOf(state.network.boundary);
   state.map = new google.maps.Map($("map"), {
     center: bounds ? bounds.getCenter() : { lat: 4.21, lng: 73.54 },
     zoom: 13,
+    maxZoom: 22,
+    minZoom: 3,
     mapTypeId: state.settings.mapType || "roadmap",
     disableDefaultUI: true,
     scaleControl: true,
     clickableIcons: false,
     gestureHandling: "greedy"
   });
+  const overlay = new google.maps.OverlayView();
+  overlay.onAdd = function () {};
+  overlay.draw = function () {};
+  overlay.onRemove = function () {};
+  overlay.setMap(state.map);
+  state.proj = overlay;
   if (bounds) state.map.fitBounds(bounds);
   drawBoundary();
   let loadTimer = 0;
   state.map.addListener("idle", () => {
+    applyExtraZoom();
     clearTimeout(loadTimer);
     loadTimer = setTimeout(loadFeatures, 160);
     updateBoundary();
   });
   state.map.addListener("zoom_changed", () => {
-    $("zoom-level").textContent = Math.round(state.map.getZoom());
+    if ((state.extraSteps || 0) > 0 && Math.round(state.map.getZoom()) < 22) {
+      state.extraSteps = 0;
+    }
+    applyExtraZoom();
     updateBoundary();
   });
+  $("map").addEventListener("wheel", (event) => {
+    const gZoom = Math.round(state.map.getZoom() || 0);
+    const extra = state.extraSteps || 0;
+    if (event.deltaY < 0 && gZoom >= 22) {
+      event.preventDefault();
+      event.stopPropagation();
+      stepMapZoom(1);
+    } else if (event.deltaY > 0 && extra > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      stepMapZoom(-1);
+    }
+  }, { capture: true, passive: false });
   state.map.addListener("mousemove", (event) => {
     $("coords").textContent = `${event.latLng.lat().toFixed(6)}, ${event.latLng.lng().toFixed(6)}`;
   });
   state.map.addListener("click", async (event) => {
     hideMenu();
+    const at = extraLatLng(event);
     if (state.drawMode !== "select") {
-      addDraftPoint(event.latLng);
+      addDraftPoint(at);
       return;
     }
-    const hits = await objectsAt(event.latLng);
+    const hits = await objectsAt(at);
     if (!hits.length) return;
     state.selectedId = hits[0].id;
     refreshNetwork();
@@ -207,8 +294,9 @@ function initMap() {
     finishDraft();
   });
   state.map.addListener("rightclick", async (event) => {
-    markClick(event.latLng);
-    const hits = state.drawMode === "select" ? await objectsAt(event.latLng) : [];
+    const at = extraLatLng(event);
+    markClick(at);
+    const hits = state.drawMode === "select" ? await objectsAt(at) : [];
     if (hits[0]) {
       state.selectedId = preferObject(hits).id;
       refreshNetwork();
@@ -242,10 +330,16 @@ function walkCoords(coords, visit) {
 function drawBoundary() {
   if (state.boundary) state.boundary.setMap(null);
   const geometry = state.network.boundary;
-  if (!geometry || geometry.type !== "Polygon") return;
+  if (!geometry) return;
+  let paths = [];
+  if (geometry.type === "Polygon") paths = ringsToPaths(geometry.coordinates);
+  else if (geometry.type === "MultiPolygon") {
+    paths = geometry.coordinates.map((polygon) => toLatLngs((polygon[0] || []).slice(0, -1)));
+  } else return;
+  if (!paths.length) return;
   state.boundary = new google.maps.Polygon({
     map: state.map,
-    paths: ringsToPaths(geometry.coordinates),
+    paths,
     strokeColor: "#1f9d45",
     strokeWeight: 2,
     fillOpacity: 0,
@@ -272,7 +366,7 @@ async function loadFeatures() {
   const sw = bounds.getSouthWest();
   const types = Object.entries(state.visible).filter(([, on]) => on).map(([key]) => key).join(",");
   const zoom = Math.round(state.map.getZoom());
-  const countOnly = zoom < 15 ? "&countOnly=1" : "";
+  const countOnly = zoom < 16 ? "&countOnly=1" : "";
   try {
     const data = await api(`/api/features?networkId=${state.network.id}&west=${sw.lng()}&south=${sw.lat()}&east=${ne.lng()}&north=${ne.lat()}&zoom=${zoom}&types=${encodeURIComponent(types)}${countOnly}`);
     if (seq !== loadSeq) return;
@@ -284,8 +378,8 @@ async function loadFeatures() {
       state.layerStamp = (state.layerStamp || 0) + 1;
     }
     refreshNetwork();
-    $("scale-label").textContent = zoom < 15
-      ? `${data.total} features. Zoom to 15 or closer to draw buildings, splices and cables.`
+    $("scale-label").textContent = zoom < 16
+      ? `${data.total} features. Zoom to 16 or closer to draw the plant, same as OSPInsight.`
       : `${state.layerFeatures.length} shown`;
   } catch (error) {
     if (error.message === "Please sign in") return;
@@ -315,7 +409,7 @@ function refreshNetwork() {
   const zoom = map.getZoom();
   const view = map.getBounds();
   const stamp = `${state.layerStamp || 0}:${state.selectedId || 0}:${state.editingId || 0}`;
-  if (zoom < 15 || !state.layerFeatures.length) {
+  if (zoom < 16 || !state.layerFeatures.length) {
     clearGround();
     state.groundStamp = stamp;
     return;
@@ -338,7 +432,7 @@ function refreshNetwork() {
   let width = Math.abs(east - west) / 360 * pixels;
   let height = Math.abs(south.y - north.y) * pixels;
   const longest = Math.max(width, height, 1);
-  const cap = zoom >= 20 ? 4200 : zoom >= 18 ? 3200 : 2400;
+  const cap = zoom >= 22 ? 5120 : zoom >= 20 ? 4200 : zoom >= 18 ? 3200 : 2400;
   const limit = longest > cap ? cap / longest : 1;
   width = Math.max(2, Math.round(width * limit));
   height = Math.max(2, Math.round(height * limit));
@@ -360,7 +454,7 @@ function refreshNetwork() {
   for (const feature of state.layerFeatures) {
     if (feature.id === state.editingId) continue;
     const type = feature.geometry && feature.geometry.type;
-    if (["sp", "ap", "tp", "pole", "sla", "planp"].includes(feature.xType) && feature.centroid) {
+    if (["pole", "sla", "planp"].includes(feature.xType) && feature.centroid) {
       paintSymbol(ctx, feature, project, limit);
     } else if (type === "Point") {
       paintSymbol(ctx, feature, project, limit);
@@ -370,7 +464,7 @@ function refreshNetwork() {
       paintLine(ctx, feature, project, limit);
     }
   }
-  if (state.settings && state.settings.showLabels && zoom >= 18) paintLabels(ctx, project);
+  if (displayZoom() >= 20) paintLabels(ctx, project, displayZoom());
   const previous = state.ground;
   const overlay = new google.maps.GroundOverlay(canvas.toDataURL("image/png"), bounds, { clickable: false });
   overlay.setMap(map);
@@ -390,11 +484,11 @@ function paintPolygon(ctx, feature, project, limit = 1) {
   for (const polygon of rings) {
     for (const ring of polygon) addRing(ctx, ring, project);
   }
-  ctx.fillStyle = hexToRgba(style.fill || "#E0E0E0", selected ? 0.96 : 0.9);
+  ctx.fillStyle = hexToRgba(style.fill || "#E0E0E0", 1);
   ctx.fill("evenodd");
-  ctx.lineWidth = Math.max(0.7, ((style.weight || 2) + (selected ? 1 : 0)) * limit);
+  ctx.lineWidth = Math.max(1, ((style.weight || 2) + (selected ? 1 : 0)) * Math.max(limit, 0.45));
   ctx.strokeStyle = style.stroke || "#800080";
-  ctx.setLineDash(style.dash ? [6, 5] : []);
+  ctx.setLineDash(style.dash ? [10, 10] : []);
   ctx.stroke();
 }
 
@@ -409,8 +503,12 @@ function paintSymbol(ctx, feature, project, limit = 1) {
   if (!at) return;
   const pixel = project(at.lat, at.lng);
   const screen = feature.xType === "sp"
-    ? (zoom >= 20 ? 6 : zoom >= 18 ? 5 : zoom >= 16 ? 4 : 3)
-    : (zoom >= 20 ? 8 : zoom >= 18 ? 7 : 5);
+    ? (zoom >= 22 ? 6 : zoom >= 20 ? 5 : zoom >= 18 ? 4 : zoom >= 16 ? 3 : 2.5)
+    : feature.xType === "ap"
+      ? (zoom >= 22 ? 8 : zoom >= 20 ? 6 : zoom >= 18 ? 5 : 4)
+      : feature.xType === "tp"
+        ? (zoom >= 22 ? 6 : zoom >= 20 ? 5 : zoom >= 18 ? 4 : 3)
+        : (zoom >= 22 ? 8 : zoom >= 20 ? 6 : zoom >= 18 ? 5 : 4);
   const radius = (selected ? 1.5 : 0) + screen / Math.max(limit, 0.25);
   ctx.setLineDash(style.dash ? [4, 3] : []);
   ctx.beginPath();
@@ -440,9 +538,9 @@ function paintLine(ctx, feature, project, limit = 1) {
   const selected = feature.id === state.selectedId;
   ctx.beginPath();
   for (const line of lines) addRing(ctx, line, project);
-  ctx.lineWidth = Math.max(0.8, ((style.weight || 2) + (selected ? 1 : 0)) * Math.max(limit, 0.35));
-  ctx.strokeStyle = style.stroke || "#0B5394";
-  ctx.setLineDash(style.dash ? [6, 5] : []);
+  ctx.lineWidth = Math.max(1.2, ((style.weight || 2) + (selected ? 1 : 0)) * Math.max(limit, 0.45));
+  ctx.strokeStyle = style.stroke || "#008000";
+  ctx.setLineDash(style.dash ? [10, 10] : []);
   ctx.stroke();
 }
 
@@ -455,20 +553,38 @@ function addRing(ctx, ring, project) {
   }
 }
 
-function paintLabels(ctx, project) {
-  ctx.font = "11px sans-serif";
+function mapLabel(feature) {
+  return String(feature.name || "").replace(/\s+/g, " ").trim();
+}
+
+function isFdcLabel(feature) {
+  if (feature.xType !== "ap" && feature.xType !== "sp") return false;
+  const text = mapLabel(feature);
+  if (!text || /^\d+$/.test(text) || /\bsegment\b/i.test(text)) return false;
+  return /FDC|HML/i.test(text);
+}
+
+function paintLabels(ctx, project, zoom) {
+  const size = zoom >= 20 ? 16 : 12;
+  ctx.font = `bold ${size}px Arial`;
   ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
   ctx.setLineDash([]);
-  let count = 0;
+  ctx.lineJoin = "round";
   for (const feature of state.layerFeatures) {
-    if (!feature.name || !feature.centroid || count >= 40) continue;
-    const pixel = project(feature.centroid.lat, feature.centroid.lng);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "rgba(255,255,255,0.9)";
-    ctx.strokeText(feature.name, pixel.x, pixel.y);
-    ctx.fillStyle = "#202020";
-    ctx.fillText(feature.name, pixel.x, pixel.y);
-    count += 1;
+    if (!isFdcLabel(feature)) continue;
+    const text = mapLabel(feature);
+    const at = feature.centroid
+      || (feature.geometry?.type === "Point"
+        ? { lng: feature.geometry.coordinates[0], lat: feature.geometry.coordinates[1] }
+        : null);
+    if (!at) continue;
+    const pixel = project(at.lat, at.lng);
+    ctx.lineWidth = zoom >= 20 ? 5 : 4;
+    ctx.strokeStyle = "#ffffff";
+    ctx.strokeText(text, pixel.x, pixel.y);
+    ctx.fillStyle = "#000000";
+    ctx.fillText(text, pixel.x, pixel.y);
   }
 }
 
@@ -578,11 +694,31 @@ function lineDistanceMeters(lng, lat, geometry) {
 function themedStyle(feature) {
   const theme = state.settings.themes && state.settings.themes[feature.xType];
   const fallback = state.styles[feature.xType] || { stroke: "#2020FF", fill: "#2020FF", weight: 2 };
-  let style = { ...fallback, ...(feature.style || {}) };
+  const stored = feature.style || {};
+  let style = { ...fallback, ...stored };
   if (theme && theme.enabled) style = { ...style, ...theme };
+  if (["bdg", "ap", "sp", "tp"].includes(feature.xType) && !stored.fill) {
+    style.fill = fallback.fill;
+    style.kind = "polygon";
+  }
+  if (feature.xType === "bdg") {
+    style.fill = stored.fill || "#E0E0E0";
+    style.stroke = stored.stroke || "#800080";
+    style.weight = stored.weight || 2;
+  }
+  if (feature.xType === "ap") {
+    style.fill = stored.fill && stored.kind !== "line" ? stored.fill : (fallback.fill || "#701C00");
+    style.stroke = stored.stroke && stored.kind !== "line" ? stored.stroke : (style.fill || "#701C00");
+    style.weight = 2;
+  }
   if (feature.xType === "sp") {
     style.fill = "#FFFF00";
     style.stroke = "#000000";
+    style.weight = 1;
+  }
+  if (feature.xType === "tp") {
+    style.fill = stored.fill && stored.kind !== "line" ? stored.fill : "#00FF00";
+    style.stroke = stored.stroke || "#000000";
     style.weight = 1;
   }
   return style;
@@ -2095,23 +2231,18 @@ function chartFillDefs(prefix) {
       <stop offset="0%" stop-color="#1a8f7c"/>
       <stop offset="100%" stop-color="#4ee0c4"/>
     </linearGradient>
-    <linearGradient id="${prefix}-amber" x1="0" y1="1" x2="0" y2="0">
-      <stop offset="0%" stop-color="#c98412"/>
-      <stop offset="100%" stop-color="#f0b429"/>
-    </linearGradient>
   </defs>`;
 }
 
 function renderDashKpis(networks, types) {
   const total = networks.reduce((sum, row) => sum + Number(row.count || 0), 0);
   const added = types.reduce((sum, row) => sum + Number(row.added || 0), 0);
-  const modified = types.reduce((sum, row) => sum + Number(row.modified || 0), 0);
   const usedTypes = types.filter((row) => Number(row.total || row.added || 0) > 0).length;
   $("dash-kpis").innerHTML = `
     <div class="kpi"><em>Spatial objects</em><strong>${total.toLocaleString()}</strong><span>All networks</span></div>
     <div class="kpi"><em>Networks</em><strong>${networks.length}</strong><span>${escapeHtml(networks.map((row) => row.name).join(", ") || "None")}</span></div>
     <div class="kpi"><em>Object types</em><strong>${usedTypes}</strong><span>With stored data</span></div>
-    <div class="kpi"><em>Added / modified</em><strong>${added.toLocaleString()}</strong><span>${modified.toLocaleString()} later edited</span></div>`;
+    <div class="kpi"><em>Added</em><strong>${added.toLocaleString()}</strong><span>Spatial objects</span></div>`;
 }
 
 function hideChartTip() {
@@ -2185,11 +2316,10 @@ function renderActivityChart(typeRows) {
     const row = found.get(name) || {};
     return {
       key: name,
-      added: Number(row.added || 0),
-      modified: Number(row.modified || row.updated || 0)
+      added: Number(row.added || 0)
     };
   });
-  const max = niceMax(Math.max(...types.flatMap((item) => [item.added, item.modified]), 0));
+  const max = niceMax(Math.max(...types.map((item) => item.added), 0));
   const ticks = 4;
   const W = 980;
   const left = 52;
@@ -2200,7 +2330,7 @@ function renderActivityChart(typeRows) {
   const innerW = W - left - right;
   const innerH = H - top - bottom;
   const groupW = innerW / types.length;
-  const barW = Math.max(7, groupW * 0.3);
+  const barW = Math.max(10, groupW * 0.45);
   const grid = Array.from({ length: ticks + 1 }, (_, i) => {
     const value = max - (max / ticks) * i;
     const y = top + (innerH * i) / ticks;
@@ -2210,29 +2340,24 @@ function renderActivityChart(typeRows) {
   const bars = types.map((item, index) => {
     const gx = left + index * groupW;
     const addedH = max ? (item.added / max) * innerH : 0;
-    const modifiedH = max ? (item.modified / max) * innerH : 0;
     const base = top + innerH;
-    const ax = gx + groupW / 2 - barW - 2;
-    const mx = gx + groupW / 2 + 2;
+    const ax = gx + (groupW - barW) / 2;
     const labelX = gx + groupW / 2;
-    const addedBar = `<rect class="chart-bar" data-name="${escapeHtml(item.key)}" data-series="Added" data-value="${item.added}"
-        x="${ax}" y="${base - Math.max(addedH, item.added ? 3 : 0)}" width="${barW}" height="${Math.max(addedH, item.added ? 3 : 0)}" rx="4" fill="url(#activity-v)"/>`;
-    const modifiedBar = `<rect class="chart-bar" data-name="${escapeHtml(item.key)}" data-series="Modified" data-value="${item.modified}"
-        x="${mx}" y="${base - Math.max(modifiedH, item.modified ? 3 : 0)}" width="${barW}" height="${Math.max(modifiedH, item.modified ? 3 : 0)}" rx="4" fill="url(#activity-amber)"/>`;
-    return `${addedBar}${modifiedBar}
+    return `<rect class="chart-bar" data-name="${escapeHtml(item.key)}" data-series="Added" data-value="${item.added}"
+        x="${ax}" y="${base - Math.max(addedH, item.added ? 3 : 0)}" width="${barW}" height="${Math.max(addedH, item.added ? 3 : 0)}" rx="4" fill="url(#activity-v)"/>
       <text x="${labelX}" y="${base + 14}" text-anchor="end" fill="#0b3d4a" font-size="11" transform="rotate(-40 ${labelX} ${base + 14})">${escapeHtml(item.key)}</text>`;
   }).join("");
   $("report-activity-chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart-svg">${chartFillDefs("activity")}${grid}${bars}
     <text x="${left + innerW / 2}" y="${H - 6}" text-anchor="middle" fill="#5d7a82" font-size="12">Spatial Objects</text>
     <text x="14" y="${top + innerH / 2}" text-anchor="middle" fill="#5d7a82" font-size="12" transform="rotate(-90 14 ${top + innerH / 2})"># Entries</text></svg>
-    <div class="chart-legend"><span><i class="lg-added"></i>added</span><span><i class="lg-modified"></i>modified</span></div>`;
+    <div class="chart-legend"><span><i class="lg-added"></i>added</span></div>`;
   bindChartTips($("report-activity-chart"));
 }
 
 function showSettings() {
   openPanel("Settings", `
     <form id="settings-form">
-      <label class="check"><input type="checkbox" name="showLabels" ${state.settings.showLabels ? "checked" : ""}> Show names from zoom 17</label>
+      <label class="check"><input type="checkbox" name="showLabels" ${state.settings.showLabels !== false ? "checked" : ""}> Show names on the map from zoom 16</label>
       <div class="form-row"><label>Base map</label>
         <select name="mapType">
           ${["roadmap", "terrain", "satellite", "hybrid"].map((type) => `<option ${state.map.getMapTypeId() === type ? "selected" : ""}>${type}</option>`).join("")}
@@ -2279,8 +2404,8 @@ $("search").addEventListener("input", () => {
   }, 250);
 });
 
-$("zoom-in").onclick = () => state.map.setZoom(state.map.getZoom() + 1);
-$("zoom-out").onclick = () => state.map.setZoom(state.map.getZoom() - 1);
+$("zoom-in").onclick = () => stepMapZoom(1);
+$("zoom-out").onclick = () => stepMapZoom(-1);
 $("base-map-btn").onclick = () => { $("base-map-menu").hidden = !$("base-map-menu").hidden; };
 $("base-map-menu").querySelectorAll("button").forEach((button) => {
   button.onclick = () => { state.map.setMapTypeId(button.dataset.map); $("base-map-menu").hidden = true; };

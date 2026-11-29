@@ -262,8 +262,8 @@ h1 { margin: 14px 0 8px; text-align: center; font-size: 16px; font-weight: 600; 
   margin-left: auto; background: var(--atlas); color: #06242c; border-radius: 8px;
   font-size: 11px; padding: 2px 7px; font-weight: 700;
 }
-main { position: relative; flex: 1; min-width: 0; }
-#map { position: absolute; inset: 0; background: #d5e6ee; }
+main { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+#map { position: absolute; inset: 0; background: #d5e6ee; overflow: hidden; }
 #reports-view {
   position: absolute;
   inset: 0;
@@ -380,7 +380,6 @@ main { position: relative; flex: 1; min-width: 0; }
   vertical-align: -2px;
 }
 .lg-added { background: #2eb8a0; }
-.lg-modified { background: #f0b429; }
 #chart-tip {
   position: absolute;
   z-index: 8;
@@ -399,7 +398,7 @@ main { position: relative; flex: 1; min-width: 0; }
 @media (max-width: 980px) {
   .dash-kpis { grid-template-columns: 1fr 1fr; }
 }
-.map-tools { position: absolute; top: 12px; left: 12px; z-index: 2; display: flex; flex-direction: column; gap: 8px; width: 42px; }
+.map-tools { position: absolute; top: 12px; left: 12px; z-index: 6; display: flex; flex-direction: column; gap: 8px; width: 42px; }
 .map-tools button, #zoom-level, #base-map-menu button {
   border: 0; background: #fff; color: #245; box-shadow: 0 1px 4px rgba(0,0,0,.25);
 }
@@ -441,16 +440,20 @@ main { position: relative; flex: 1; min-width: 0; }
 .ctx-subwrap.open-left .ctx-sub { left: auto; right: calc(100% - 4px); }
 .oi { width: 14px; height: 14px; flex: 0 0 14px; display: inline-block; box-sizing: border-box; }
 .oi-sp { background: #FFFF00; border: 1px solid #000; border-radius: 50%; }
-.oi-cab { height: 8px; border-radius: 2px; background: linear-gradient(90deg, #6b3b12, #c4a574); }
-.oi-bdg { background: #d7b48a; border: 1px solid #8a6a44; clip-path: polygon(50% 0, 100% 38%, 100% 100%, 0 100%, 0 38%); }
+.oi-cab { height: 8px; border-radius: 2px; background: #008000; }
+.oi-bdg { background: #E0E0E0; border: 2px solid #800080; }
 .oi-ap { background: #701C00; border-radius: 2px; }
-.oi-tp { background: #E69138; border: 1px dashed #333; }
+.oi-tp { background: #00FF00; border: 1px solid #000; }
 .oi-pole, .oi-sla, .oi-db, .oi-pln, .oi-planl, .oi-planp { background: #6E6E6E; border-radius: 50%; }
 .swatch {
   display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 1px solid rgba(0,0,0,.35);
   flex: 0 0 12px;
 }
-#layer-legend label[title="Splice Point"] .swatch { border-radius: 50%; background: #FFFF00; }
+#layer-legend label[title="Splice Point"] .swatch { border-radius: 50%; background: #FFFF00; border-color: #000; }
+#layer-legend label[title="Building"] .swatch { background: #E0E0E0; border-color: #800080; }
+#layer-legend label[title="Access Point"] .swatch { background: #701C00; border-radius: 2px; }
+#layer-legend label[title="Term Point"] .swatch { background: #00FF00; border-color: #000; }
+#layer-legend label[title="Cable"] .swatch { background: #008000; }
 #layer-legend {
   position: absolute; right: 16px; bottom: 48px; z-index: 3; background: rgba(255,255,255,.94);
   border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.2); padding: 8px 10px; min-width: 180px;

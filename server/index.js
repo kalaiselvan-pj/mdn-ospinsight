@@ -344,15 +344,15 @@ app.get("/api/features", auth, async (req, res) => {
     params.push(types);
     typeSql = ` AND x_type = ANY($${params.length})`;
   }
-  const where = `network_id = $1 AND max_lng >= $2 AND min_lng <= $3 AND max_lat >= $4 AND min_lat <= $5${typeSql}`;
-  const count = await pool.query(`SELECT count(*)::int AS count FROM features WHERE ${where}`, params);
-  if (req.query.countOnly === "1" || zoom < 15) {
+  const boundsSql = `network_id = $1 AND max_lng >= $2 AND min_lng <= $3 AND max_lat >= $4 AND min_lat <= $5`;
+  const count = await pool.query(`SELECT count(*)::int AS count FROM features WHERE ${boundsSql}${typeSql}`, params);
+  if (req.query.countOnly === "1" || zoom < 16) {
     res.json({ mode: "overview", total: count.rows[0].count, features: [] });
     return;
   }
   const result = await pool.query(
     `SELECT id, network_id, x_type, source_id, name, geometry, style, centroid_lng, centroid_lat
-     FROM features WHERE ${where}
+     FROM features WHERE ${boundsSql}${typeSql}
      ORDER BY id
      LIMIT 6000`,
     params

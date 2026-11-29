@@ -109,7 +109,8 @@ export function parseOspStyle(value) {
   if (!parts.length) return null;
   const kind = parts[0];
   if (kind === "L" && parts[1]) {
-    return { kind: "line", stroke: normalizeColor(parts[1]), weight: Number(parts[2]) || 2 };
+    const dash = parts[3] && String(parts[3]).trim() && String(parts[3]) !== "0";
+    return { kind: "line", stroke: normalizeColor(parts[1]), weight: Number(parts[2]) || 2, dash: Boolean(dash) };
   }
   if (kind === "P" && parts[1]) {
     return {
@@ -132,10 +133,10 @@ export function normalizeColor(value) {
 
 export const DEFAULT_STYLES = {
   bdg: { kind: "polygon", fill: "#E0E0E0", stroke: "#800080", weight: 2 },
-  cab: { kind: "line", stroke: "#0B5394", weight: 2 },
+  cab: { kind: "line", stroke: "#008000", weight: 2 },
   ap: { kind: "polygon", fill: "#701C00", stroke: "#701C00", weight: 2 },
   sp: { kind: "polygon", fill: "#FFFF00", stroke: "#000000", weight: 1 },
-  tp: { kind: "polygon", fill: "#E69138", stroke: "#000000", weight: 1, dash: true },
+  tp: { kind: "polygon", fill: "#00FF00", stroke: "#000000", weight: 1 },
   planl: { kind: "line", stroke: "#FF0000", weight: 2 },
   planp: { kind: "point", fill: "#FF0000", stroke: "#000000", weight: 1 },
   pole: { kind: "point", fill: "#6E6E6E", stroke: "#202020", weight: 1 },
@@ -144,16 +145,28 @@ export const DEFAULT_STYLES = {
   pln: { kind: "line", stroke: "#202020", weight: 1 }
 };
 
+const POLYGON_TYPES = new Set(["bdg", "ap", "sp", "tp"]);
+
 export function styleFor(xType, properties) {
   const base = { ...(DEFAULT_STYLES[xType] || { kind: "point", fill: "#2020FF", stroke: "#000000", weight: 1 }) };
   const overlay = parseOspStyle(properties && properties.ospstyle) || parseMiStyle(properties && properties.mi_style) || {};
   const merged = { ...base, ...overlay };
+  if (POLYGON_TYPES.has(xType)) {
+    merged.kind = "polygon";
+    if (!overlay.fill) merged.fill = base.fill;
+    if (!overlay.stroke) merged.stroke = base.stroke;
+  }
   if (!merged.fill) merged.fill = base.fill;
   if (xType === "sp") {
     merged.fill = "#FFFF00";
     merged.stroke = "#000000";
-    merged.kind = "point";
+    merged.kind = "polygon";
     merged.weight = 1;
+  }
+  if (xType === "tp" && !overlay.fill) {
+    merged.fill = "#00FF00";
+    merged.stroke = overlay.stroke || "#000000";
+    merged.kind = "polygon";
   }
   return merged;
 }
