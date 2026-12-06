@@ -3,6 +3,10 @@ CREATE TABLE IF NOT EXISTS users (
   username text UNIQUE NOT NULL,
   display_name text NOT NULL,
   password_hash text NOT NULL,
+  email text NOT NULL DEFAULT '',
+  role text NOT NULL DEFAULT 'medianet_edit',
+  active boolean NOT NULL DEFAULT true,
+  permissions jsonb NOT NULL DEFAULT '{}',
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -134,3 +138,26 @@ CREATE TABLE IF NOT EXISTS work_orders (
   created_by text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS splice_diagrams (
+  feature_id integer PRIMARY KEY REFERENCES features(id) ON DELETE CASCADE,
+  x_type text NOT NULL,
+  source_id integer NOT NULL,
+  diagram jsonb NOT NULL,
+  fetched_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS span_details (
+  span_id integer PRIMARY KEY,
+  properties jsonb NOT NULL DEFAULT '{}',
+  length_detail jsonb NOT NULL DEFAULT '{}',
+  fetched_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS strands (
+  strand_id integer PRIMARY KEY,
+  span_id integer NOT NULL,
+  num integer,
+  properties jsonb NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS strands_span_idx ON strands(span_id);

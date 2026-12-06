@@ -188,7 +188,34 @@ async function repairSouthFeatures() {
   console.log("leave Addu at southern latitude");
 }
 
+const ATTRIBUTE_ID = {
+  bdg: "buildingid",
+  ap: "access_pointid",
+  cab: "cableid",
+  sp: "enclosureid",
+  tp: "fibermngrid",
+  planl: "planlineid",
+  planp: "planpointid"
+};
+
+function loadAttributeIndex() {
+  const file = path.join(dataDir, "attributes.json");
+  if (!fs.existsSync(file)) return new Map();
+  const attributes = JSON.parse(fs.readFileSync(file, "utf8"));
+  const index = new Map();
+  for (const [xType, rows] of Object.entries(attributes)) {
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const id = Number(row[ATTRIBUTE_ID[xType]] || row.objectid || row.x_id || 0);
+      if (id) index.set(`${xType}:${id}`, row);
+    }
+  }
+  console.log("attribute index", index.size);
+  return index;
+}
+
 async function upsertFeatures(networkId, geometries) {
+  const attributeIndex = loadAttributeIndex();
   const records = [];
   for (const [xType, geometryRows] of Object.entries(geometries)) {
     for (const feature of geometryRows) {
@@ -196,12 +223,14 @@ async function upsertFeatures(networkId, geometries) {
       if (!geometry) continue;
       const bounds = geometryBounds(geometry);
       if (!bounds) continue;
-      const properties = { name: feature.xName || "" };
+      const stored = attributeIndex.get(`${xType}:${Number(feature.xId)}`) || {};
+      const name = feature.xName || stored.name || "";
+      const properties = { ...stored, name };
       records.push({
         networkId,
         xType,
         sourceId: Number(feature.xId),
-        name: displayName(xType, properties, feature.xName),
+        name: displayName(xType, properties, name),
         geometry,
         properties,
         style: styleFor(xType, properties),
@@ -224,8 +253,13 @@ async function upsertFeatures(networkId, geometries) {
         )
         ON CONFLICT (network_id, x_type, source_id) WHERE source_id IS NOT NULL
         DO UPDATE SET
-          name = EXCLUDED.name,
+          name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE features.name END,
           geometry = EXCLUDED.geometry,
+          properties = CASE
+            WHEN features.properties ?| ARRAY['objectid','enclosureid','buildingid','cableid','fibermngrid','access_pointid','planlineid','planpointid']
+            THEN features.properties || CASE WHEN EXCLUDED.name <> '' THEN jsonb_build_object('name', EXCLUDED.name) ELSE '{}'::jsonb END
+            ELSE EXCLUDED.properties
+          END,
           min_lng = EXCLUDED.min_lng,
           min_lat = EXCLUDED.min_lat,
           max_lng = EXCLUDED.max_lng,
@@ -253,29 +287,27 @@ async function upsertFeatures(networkId, geometries) {
 }
 
 async function expandBoundary(networkId) {
-  const extent = await pool.query(`
-    SELECT min(min_lng) AS min_lng, min(min_lat) AS min_lat,
-           max(max_lng) AS max_lng, max(max_lat) AS max_lat
-    FROM features WHERE network_id = $1
+  const bands = await pool.query(`
+    SELECT
+      CASE WHEN centroid_lat < 2 THEN 'addu' ELSE 'north' END AS band,
+      min(min_lng) AS min_lng, min(min_lat) AS min_lat,
+      max(max_lng) AS max_lng, max(max_lat) AS max_lat
+    FROM features
+    WHERE network_id = $1
+    GROUP BY 1
   `, [networkId]);
-  const row = extent.rows[0];
-  if (!row || row.min_lng == null) return;
-  const pad = 0.02;
-  const boundary = {
-    type: "MultiPolygon",
-    coordinates: [
-      [[
-        [73.49, 4.15], [73.59, 4.15], [73.59, 4.24], [73.49, 4.24], [73.49, 4.15]
-      ]],
-      [[
-        [73.05, 0.55], [73.27, 0.55], [73.27, 0.75], [73.05, 0.75], [73.05, 0.55]
-      ]]
-    ]
-  };
+  const pad = 0.01;
+  const rings = bands.rows.filter((row) => row.min_lng != null).map((row) => [[
+    [row.min_lng - pad, row.min_lat - pad],
+    [row.max_lng + pad, row.min_lat - pad],
+    [row.max_lng + pad, row.max_lat + pad],
+    [row.min_lng - pad, row.max_lat + pad],
+    [row.min_lng - pad, row.min_lat - pad]
+  ]]);
+  if (!rings.length) return;
+  const boundary = { type: "MultiPolygon", coordinates: rings };
   await pool.query("UPDATE networks SET boundary = $2::jsonb WHERE id = $1", [networkId, JSON.stringify(boundary)]);
-  console.log("boundary updated", {
-    dataExtent: [row.min_lng, row.min_lat, row.max_lng, row.max_lat]
-  });
+  console.log("boundary updated", bands.rows);
 }
 
 accessToken = await login();

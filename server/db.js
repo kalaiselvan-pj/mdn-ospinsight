@@ -4,6 +4,7 @@ import { fileURLToPath } from "url";
 import pg from "pg";
 import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
+import { defaultPermissions } from "./access.js";
 
 dotenv.config();
 
@@ -36,6 +37,23 @@ export async function seedNetwork() {
   );
 }
 
+export async function ensureAccess() {
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS email text NOT NULL DEFAULT ''");
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'medianet_edit'");
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true");
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions jsonb NOT NULL DEFAULT '{}'::jsonb");
+  const existing = await pool.query("SELECT id, username, role, permissions FROM users");
+  for (const user of existing.rows) {
+    const empty = !user.permissions || Object.keys(user.permissions).length === 0;
+    if (!empty) continue;
+    const role = user.username === (process.env.ADMIN_USER || "Admin") ? "admin" : (user.role || "medianet_edit");
+    await pool.query(
+      "UPDATE users SET role = $2, permissions = $3::jsonb WHERE id = $1",
+      [user.id, role, JSON.stringify(defaultPermissions(role))]
+    );
+  }
+}
+
 export async function seedUser() {
   const username = process.env.SEED_USER || "Medianet_Edit";
   const password = process.env.SEED_PASSWORD || "";
@@ -43,9 +61,25 @@ export async function seedUser() {
   const existing = await pool.query("SELECT id FROM users WHERE username = $1", [username]);
   if (existing.rowCount) return;
   const passwordHash = await bcrypt.hash(password, 10);
+  const role = "medianet_edit";
   await pool.query(
-    "INSERT INTO users (username, display_name, password_hash) VALUES ($1, $2, $3)",
-    [username, username, passwordHash]
+    `INSERT INTO users (username, display_name, password_hash, role, active, permissions)
+     VALUES ($1, $2, $3, $4, true, $5::jsonb)`,
+    [username, username, passwordHash, role, JSON.stringify(defaultPermissions(role))]
+  );
+}
+
+export async function seedAdmin() {
+  const username = process.env.ADMIN_USER || "Admin";
+  const password = process.env.ADMIN_PASSWORD || "";
+  if (!password) return;
+  const existing = await pool.query("SELECT id FROM users WHERE username = $1", [username]);
+  if (existing.rowCount) return;
+  const passwordHash = await bcrypt.hash(password, 10);
+  await pool.query(
+    `INSERT INTO users (username, display_name, email, password_hash, role, active, permissions)
+     VALUES ($1, 'Administrator', '', $2, 'admin', true, $3::jsonb)`,
+    [username, passwordHash, JSON.stringify(defaultPermissions("admin"))]
   );
 }
 

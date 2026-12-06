@@ -3,12 +3,12 @@ const OSP_REPORT_TYPES = [
   ["bdg", "building"],
   ["cab", "cable"],
   ["db", "ductbank"],
-  ["sp", "splice_point"],
-  ["tp", "term_point"],
+  ["sp", "splice point"],
+  ["tp", "term. point"],
   ["sla", "slack"],
   ["pole", "pole"],
-  ["pln", "mile_line"],
-  [null, "spec"],
+  ["pln", "pole_line"],
+  ["doc", "doc"],
   [null, "route"]
 ];
 
@@ -125,8 +125,8 @@ async function ospWs(pathname, body = null) {
 
 export async function fetchLiveOspReports() {
   const [counts, modify] = await Promise.all([
-    ospWs("/OspReportsWs/GetAllNetworkCounts"),
-    ospWs("/OspReportsWs/GetObjectModifyReport")
+    ospWs("/web9/OspReportsWs/GetAllNetworkCounts", {}),
+    ospWs("/web9/OspReportsWs/GetObjectModifyReport", {})
   ]);
   if (!counts && !modify) return null;
   return {
@@ -137,6 +137,201 @@ export async function fetchLiveOspReports() {
     })) : [],
     types: modify ? sumModifyReport(modify) : []
   };
+}
+
+const spliceDiagramCache = new Map();
+let spliceTypeDisplay = null;
+
+const SPLICE_DISPLAY = [
+  ["fusion", "fx"],
+  ["mechanical", "mx"],
+  ["butt splice", "butt"],
+  ["mass fuse", "mass"],
+  ["patchcord", "patch"],
+  ["pending", "+"],
+  ["proposed", "+"],
+  ["punch down", "punch"],
+  ["rap ribb", "rib"],
+  ["rotary", "rot"],
+  ["no splice", ""],
+  ["Fast connector", ""]
+];
+
+function spliceRanges(span, splices, display) {
+  const covered = new Set();
+  const ranges = [];
+  for (const splice of splices) {
+    const side = String(splice.aSpanId) === String(span.spanId) ? "a" : String(splice.bSpanId) === String(span.spanId) ? "b" : "";
+    if (!side) continue;
+    const from = Number(splice[`${side}From`]);
+    const to = Number(splice[`${side}To`]);
+    if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
+    const tag = display.get(splice.type);
+    ranges.push({ from, label: tag ? `${from} - ${to} (${tag})` : `${from} - ${to}` });
+    for (let fiber = from; fiber <= to; fiber += 1) covered.add(fiber);
+  }
+  const count = Number(span.count) || 0;
+  let start = null;
+  const close = (end) => {
+    if (start == null) return;
+    ranges.push({ from: start, label: `${start} - ${end}` });
+    start = null;
+  };
+  for (let fiber = 1; fiber <= count; fiber += 1) {
+    if (covered.has(fiber)) close(fiber - 1);
+    else if (start == null) start = fiber;
+  }
+  close(count);
+  ranges.sort((a, b) => a.from - b.from);
+  return ranges.map((range) => range.label);
+}
+
+function diagramFromSpliceInfo(info, types) {
+  const display = new Map((types || []).map((row) => [row.type, String(row.display || "").trim()]));
+  const splices = Array.isArray(info.spliceList) ? info.spliceList : [];
+  const cards = (info.spanList || []).map((span) => ({
+    kind: span.isSplitter ? "splitter" : "span",
+    name: String(span.spanId),
+    locateId: span.locateId,
+    seq: span.sequence,
+    count: Number(span.count) || 0,
+    ports: spliceRanges(span, splices, display)
+  }));
+  const connections = splices.map((splice) => {
+    const from = cards.find((card) => card.name === String(splice.aSpanId));
+    const to = cards.find((card) => card.name === String(splice.bSpanId));
+    return {
+      aSpan: String(splice.aSpanId),
+      aKind: splice.aIsSplitter || from?.kind === "splitter" ? "splitter" : "span",
+      aCount: from?.count || 0,
+      aFrom: Number(splice.aFrom),
+      aTo: Number(splice.aTo),
+      bSpan: String(splice.bSpanId),
+      bKind: splice.bIsSplitter || to?.kind === "splitter" ? "splitter" : "span",
+      bCount: to?.count || 0,
+      bFrom: Number(splice.bFrom),
+      bTo: Number(splice.bTo),
+      type: splice.type || "fusion",
+      tray: splice.tray == null ? "" : String(splice.tray)
+    };
+  }).filter((conn) => Number.isFinite(conn.aFrom) && Number.isFinite(conn.bFrom));
+  const links = [];
+  const seen = new Set();
+  for (const conn of connections) {
+    const key = `${conn.aKind}:${conn.aSpan}:${conn.aFrom}-${conn.aTo}>${conn.bKind}:${conn.bSpan}:${conn.bFrom}-${conn.bTo}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    links.push({
+      fromKind: conn.aKind,
+      from: conn.aSpan,
+      toKind: conn.bKind,
+      to: conn.bSpan,
+      aFrom: conn.aFrom,
+      aTo: conn.aTo,
+      bFrom: conn.bFrom,
+      bTo: conn.bTo
+    });
+  }
+  return {
+    header: {
+      name: info.name || "",
+      location: info.address || "",
+      addressNotes: info.addressnotes || "",
+      manufacturer: info.manufacturer || "",
+      partNumber: info.casepn || "",
+      comments: info.splicecomments || ""
+    },
+    cards,
+    splitters: cards.filter((card) => card.kind === "splitter"),
+    spans: cards.filter((card) => card.kind === "span"),
+    links,
+    connections
+  };
+}
+
+export function connectionsFromDiagram(diagram) {
+  if (!diagram || !Array.isArray(diagram.connections)) return [];
+  return diagram.connections;
+}
+
+export function applySpliceConnections(diagram, connections) {
+  const source = diagram || { header: {}, cards: [] };
+  const cards = (source.cards || []).map((card) => ({ ...card, name: String(card.name) }));
+  const ensure = (span, kind, fiber, count) => {
+    let card = cards.find((item) => item.name === String(span));
+    if (!card) {
+      card = { kind: kind === "splitter" ? "splitter" : "span", name: String(span), locateId: "", seq: "", count: 0, ports: [] };
+      cards.push(card);
+    }
+    if (kind === "splitter") card.kind = "splitter";
+    card.count = Math.max(Number(card.count) || 0, Number(fiber) || 0, Number(count) || 0);
+    return card;
+  };
+  const splices = (connections || []).map((conn) => {
+    ensure(conn.aSpan, conn.aKind, conn.aTo, conn.aCount);
+    ensure(conn.bSpan, conn.bKind, conn.bTo, conn.bCount);
+    return {
+      aSpanId: String(conn.aSpan),
+      bSpanId: String(conn.bSpan),
+      aFrom: Number(conn.aFrom),
+      aTo: Number(conn.aTo),
+      bFrom: Number(conn.bFrom),
+      bTo: Number(conn.bTo),
+      type: conn.type || "fusion"
+    };
+  });
+  const display = new Map(SPLICE_DISPLAY);
+  for (const card of cards) {
+    card.ports = spliceRanges({ spanId: card.name, count: card.count }, splices, display);
+  }
+  const links = [];
+  const seen = new Set();
+  for (const conn of connections || []) {
+    const from = cards.find((card) => card.name === String(conn.aSpan));
+    const to = cards.find((card) => card.name === String(conn.bSpan));
+    if (!from || !to) continue;
+    const key = `${from.name}:${conn.aFrom}-${conn.aTo}>${to.name}:${conn.bFrom}-${conn.bTo}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    links.push({
+      fromKind: from.kind,
+      from: from.name,
+      toKind: to.kind,
+      to: to.name,
+      aFrom: Number(conn.aFrom),
+      aTo: Number(conn.aTo),
+      bFrom: Number(conn.bFrom),
+      bTo: Number(conn.bTo)
+    });
+  }
+  return {
+    ...source,
+    cards,
+    splitters: cards.filter((card) => card.kind === "splitter"),
+    spans: cards.filter((card) => card.kind === "span"),
+    links,
+    connections: connections || []
+  };
+}
+
+export async function fetchSpliceDiagram(xType, sourceId) {
+  const key = `${xType}:${sourceId}`;
+  const cached = spliceDiagramCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.diagram;
+  if (!spliceTypeDisplay) {
+    const types = await ospWs("/web9/SplicingController/getBaseSpliceTypes", { httpVerb: "get", networkId: 1 });
+    spliceTypeDisplay = Array.isArray(types) ? types : [];
+  }
+  const info = await ospWs("/web9/SplicingController/getSpliceInfo", {
+    httpVerb: "get",
+    networkId: 1,
+    networkEntityType: xType,
+    networkEntityId: Number(sourceId)
+  });
+  if (!info || !Array.isArray(info.spanList)) return null;
+  const diagram = diagramFromSpliceInfo(info, spliceTypeDisplay);
+  spliceDiagramCache.set(key, { at: Date.now(), diagram });
+  return diagram;
 }
 
 export { mapOspTypes };
