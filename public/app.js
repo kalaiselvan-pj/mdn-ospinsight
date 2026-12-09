@@ -104,13 +104,31 @@ $("toggle-password").addEventListener("click", () => {
     : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
 });
 
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 1) binary += String.fromCharCode(bytes[index]);
+  return btoa(binary);
+}
+
+async function encryptLoginPassword(password) {
+  const key = await api("/api/login/key");
+  const raw = Uint8Array.from(atob(key.publicKey), (char) => char.charCodeAt(0));
+  const cryptoKey = await crypto.subtle.importKey("spki", raw, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
+  const payload = new TextEncoder().encode(JSON.stringify({ password, nonce: key.nonce }));
+  return {
+    nonce: key.nonce,
+    password: bytesToBase64(new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, cryptoKey, payload)))
+  };
+}
+
 $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("login-error").textContent = "";
   try {
+    const encrypted = await encryptLoginPassword($("login-pass").value);
     const result = await api("/api/login", {
       method: "POST",
-      body: JSON.stringify({ username: $("login-user").value, password: $("login-pass").value })
+      body: JSON.stringify({ username: $("login-user").value, nonce: encrypted.nonce, password: encrypted.password })
     });
     state.token = result.token;
     sessionStorage.setItem("osp_token", result.token);
@@ -142,8 +160,12 @@ async function boot() {
   $("app").hidden = false;
   renderSidebar();
   applyAccess();
+  const arrival = currentPage();
   try {
-    if (can("reports", "view")) await showReports();
+    if (arrival === "/users" && isAdmin()) await showUsers();
+    else if (arrival === "/network" && can("network", "view")) showMapView();
+    else if (arrival === "/reports" && can("reports", "view")) await showReports();
+    else if (can("reports", "view")) await showReports();
     else if (can("users", "view")) await showUsers();
     else showMapView();
   } catch (error) {
@@ -152,6 +174,10 @@ async function boot() {
   }
   if (!window.google?.maps) await loadGoogle(data.googleMapsKey);
   initMap();
+  if (arrival === "/log" && can("log", "view")) showLog();
+  else if (arrival === "/settings" && can("preferences", "view")) showSettings();
+  else if (arrival.startsWith("/backend") && isAdmin()) openBackendPage(arrival);
+  replacePageUrl = false;
 }
 
 function applyCatalogLookups(catalog) {
@@ -7427,6 +7453,8 @@ document.querySelectorAll(".nav-item").forEach((button) => {
     if (sub) {
       sub.classList.toggle("open");
       button.classList.toggle("open");
+      if (panel === "network") showPageUrl("/network");
+      if (panel === "backend") showPageUrl("/backend");
       return;
     }
     if (panel === "log") showLog();
@@ -7451,6 +7479,8 @@ $("backend-list")?.addEventListener("click", (event) => {
   if (!isAdmin()) return;
   const btn = event.target.closest("button");
   if (!btn || !$("backend-list").contains(btn)) return;
+  const page = backendPagePath(btn);
+  if (page) showPageUrl(page);
   if (btn.dataset.typeKey) {
     openTypeTable(btn.dataset.typeKey);
     return;
@@ -7498,6 +7528,13 @@ $("backend-list")?.addEventListener("click", (event) => {
 });
 
 async function showDefaultNames() {
+  const existing = document.querySelector("main .float-win.default-name-win");
+  if (existing) {
+    existing.classList.remove("minimized");
+    bringWindow(existing);
+    syncWindowDock();
+    return;
+  }
   let rows = [];
   try {
     rows = await api("/api/default-names");
@@ -9235,8 +9272,18 @@ function downloadCsv(name, headers, rows) {
 }
 
 async function showLog() {
+  showPageUrl("/log");
   const rows = await api("/api/log");
-  openPanel("Log", rows.map((row) => `<div class="list-card">${escapeHtml(new Date(row.created_at).toLocaleString())} ${escapeHtml(row.username || "")} ${escapeHtml(row.action)} ${escapeHtml(typeof row.detail === "string" ? row.detail : JSON.stringify(row.detail || ""))}</div>`).join("") || `<p class="muted">No log entries.</p>`);
+  const html = rows.map((row) => `<div class="list-card">${escapeHtml(new Date(row.created_at).toLocaleString())} ${escapeHtml(row.username || "")} ${escapeHtml(row.action)} ${escapeHtml(typeof row.detail === "string" ? row.detail : JSON.stringify(row.detail || ""))}</div>`).join("") || `<p class="muted">No log entries.</p>`;
+  const existing = [...document.querySelectorAll("main .float-win")].find((win) => win.querySelector("h2")?.textContent === "Log");
+  if (existing) {
+    existing.classList.remove("minimized");
+    bringWindow(existing);
+    $("panel-body").innerHTML = html;
+    syncWindowDock();
+    return;
+  }
+  openPanel("Log", html);
 }
 
 const REPORT_TYPE_ORDER = [
@@ -9273,20 +9320,21 @@ async function showUsers() {
 function paintUsers(editing) {
   const data = state.accessMeta;
   const draft = editing || blankUser();
+  const showForm = Boolean(editing);
   const host = $("users-view");
   host.innerHTML = `
-    <div class="users-layout">
+    <div class="users-layout${showForm ? "" : " users-list-only"}">
       <section class="users-card">
         <header class="users-head"><h2>Users</h2>${can("users", "create") ? `<button type="button" class="primary" id="user-add">Add user</button>` : ""}</header>
         <table class="users-table">
           <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th></th></tr></thead>
           <tbody>
             ${data.users.map((user) => `<tr>
-              <td>${escapeHtml(user.displayName)}<div class="muted">${escapeHtml(user.email || "")}</div></td>
-              <td>${escapeHtml(user.username)}</td>
+              <td class="user-person">${escapeHtml(user.displayName)}<div class="muted">${escapeHtml(user.email || "")}</div></td>
+              <td class="user-login">${escapeHtml(user.username)}</td>
               <td>${escapeHtml(user.roleLabel)}</td>
-              <td class="user-status ${user.active ? "" : "off"}">${user.active ? "Active" : "Inactive"}</td>
-              <td>
+              <td><span class="user-status ${user.active ? "" : "off"}">${user.active ? "Active" : "Inactive"}</span></td>
+              <td class="user-actions">
                 ${can("users", "edit") ? `<button type="button" data-edit="${user.id}">Edit</button>` : ""}
                 ${can("users", "delete") ? `<button type="button" data-drop="${user.id}">Delete</button>` : ""}
               </td>
@@ -9294,8 +9342,8 @@ function paintUsers(editing) {
           </tbody>
         </table>
       </section>
-      <section class="users-card">
-        <h2>${draft.id ? "Edit user" : "Add user"}</h2>
+      ${showForm ? `<section class="users-card">
+        <header class="users-head"><h2>${draft.id ? "Edit user" : "Add user"}</h2><button type="button" id="user-form-close" class="user-form-close" title="Close" aria-label="Close">×</button></header>
         ${userForm(draft)}
         <div id="role-popup" class="role-popup" hidden>
           <div class="role-popup-card">
@@ -9309,9 +9357,10 @@ function paintUsers(editing) {
             </div>
           </div>
         </div>
-      </section>
+      </section>` : ""}
     </div>`;
   host.querySelector("#user-add")?.addEventListener("click", () => paintUsers(blankUser()));
+  host.querySelector("#user-form-close")?.addEventListener("click", () => paintUsers(null));
   host.querySelectorAll("[data-edit]").forEach((button) => {
     button.onclick = () => paintUsers({ ...data.users.find((user) => user.id === Number(button.dataset.edit)) });
   });
@@ -9328,6 +9377,7 @@ function paintUsers(editing) {
     };
   });
   const form = host.querySelector("#user-form");
+  if (!form) return;
   form.querySelector("#user-role").onchange = () => applyRoleDefaults(form);
   const popup = host.querySelector("#role-popup");
   const openRolePopup = (editing) => {
@@ -9487,6 +9537,72 @@ async function saveUserForm(event, draft) {
     error.textContent = err.message;
   }
 }
+function currentPage() {
+  return location.pathname.replace(/\/+$/, "") || "/";
+}
+
+let replacePageUrl = true;
+
+function showPageUrl(path) {
+  if (currentPage() !== path) history[replacePageUrl ? "replaceState" : "pushState"]({ page: path }, "", path);
+  syncMapTools();
+}
+
+function syncMapTools() {
+  const tools = document.querySelector(".map-tools");
+  if (!tools) return;
+  const onMap = state.view === "map" && currentPage() === "/network";
+  tools.hidden = !onMap;
+  if (!onMap) $("base-map-menu").hidden = true;
+}
+
+function backendPagePath(btn) {
+  if (btn.dataset.typeKey) return `/backend/types/${encodeURIComponent(btn.dataset.typeKey)}`;
+  if (btn.dataset.attrName) return `/backend/table-attributes/${encodeURIComponent(btn.dataset.attrName)}`;
+  if (btn.dataset.defaultName) return `/backend/default-name/${encodeURIComponent(btn.dataset.defaultName)}`;
+  if (btn.dataset.lookupKey) return `/backend/lookup/${encodeURIComponent(btn.dataset.lookupKey)}`;
+  if (btn.dataset.themeKey) return `/backend/theme/${encodeURIComponent(btn.dataset.themeKey)}`;
+  if (btn.dataset.ospiStyle) return `/backend/ospi-style/${encodeURIComponent(btn.dataset.ospiStyle)}`;
+  if (btn.dataset.customStyle) return `/backend/custom-style/${encodeURIComponent(btn.dataset.customStyle)}`;
+  if (btn.id === "settings-types-tab") return "/backend/types";
+  if (btn.id === "backend-attributes-tab") return "/backend/table-attributes";
+  if (btn.id === "backend-defaults-tab") return "/backend/default-name";
+  if (btn.id === "backend-dropdowns-tab") return "/backend/dropdowns";
+  if (btn.id === "backend-ospi-style-tab") return "/backend/ospi-style";
+  if (btn.id === "backend-custom-style-tab") return "/backend/custom-style";
+  return "";
+}
+
+function openBackendPage(path) {
+  showPageUrl(path);
+  document.querySelector('[data-panel="backend"]')?.classList.add("open");
+  $("backend-list")?.classList.add("open");
+  const rest = decodeURIComponent(path.replace(/^\/backend\/?/, ""));
+  if (!rest) return;
+  const [section, ...nameParts] = rest.split("/");
+  const name = nameParts.join("/");
+  if (name) {
+    const button = [...document.querySelectorAll("#backend-list button")].find((item) =>
+      item.dataset.typeKey === name || item.dataset.attrName === name || item.dataset.defaultName === name
+      || item.dataset.lookupKey === name || item.dataset.themeKey === name || item.dataset.ospiStyle === name
+      || item.dataset.customStyle === name
+    );
+    if (button) {
+      button.click();
+      return;
+    }
+  }
+  const tabId = {
+    types: "settings-types-tab",
+    "table-attributes": "backend-attributes-tab",
+    "default-name": "backend-defaults-tab",
+    dropdowns: "backend-dropdowns-tab",
+    "ospi-style": "backend-ospi-style-tab",
+    "custom-style": "backend-custom-style-tab"
+  }[section];
+  if (tabId) document.getElementById(tabId)?.click();
+}
+
 function setViewMode(view) {
   state.view = view;
   $("reports-view").hidden = view !== "reports";
@@ -9494,6 +9610,8 @@ function setViewMode(view) {
   $("side-title").textContent = view === "reports" ? "Reports" : view === "users" ? "Users" : "Network Map";
   document.querySelector('[data-panel="reports"]')?.classList.toggle("open", view === "reports");
   document.querySelector('[data-panel="users"]')?.classList.toggle("open", view === "users");
+  showPageUrl(view === "users" ? "/users" : view === "map" ? "/network" : "/reports");
+  syncMapTools();
 }
 
 async function showReports() {
@@ -9704,6 +9822,7 @@ function settingsColorField(name, value, enabled) {
 }
 
 function showSettings() {
+  showPageUrl("/settings");
   let win = document.querySelector("main .float-win.settings-win");
   if (win) {
     win.classList.remove("minimized");
@@ -9835,7 +9954,13 @@ $("app-brand")?.addEventListener("click", () => {
   if (!state.user) return;
   document.querySelector('[data-panel="preferences"]')?.classList.toggle("open");
 });
-$("logout").onclick = () => { sessionStorage.removeItem("osp_token"); location.reload(); };
+$("logout").onclick = () => { $("logout-ask").hidden = false; };
+$("logout-ask-no").onclick = () => { $("logout-ask").hidden = true; };
+$("logout-ask").addEventListener("click", (event) => { if (event.target === $("logout-ask")) $("logout-ask").hidden = true; });
+$("logout-ask-yes").onclick = () => {
+  sessionStorage.removeItem("osp_token");
+  location.reload();
+};
 $("panel-close").onclick = closePanel;
 $("search-clear").onclick = () => { $("search").value = ""; $("search-results").innerHTML = ""; };
 let searchTimer;
@@ -9925,3 +10050,16 @@ document.addEventListener("keydown", (event) => {
 if (state.token) {
   boot().catch((error) => showLogin(error.message));
 }
+window.addEventListener("popstate", () => {
+  if (!state.user) return;
+  const path = currentPage();
+  const remember = replacePageUrl;
+  replacePageUrl = true;
+  if (path === "/users" && isAdmin()) showUsers();
+  else if (path === "/network" && can("network", "view")) showMapView();
+  else if (path === "/reports" && can("reports", "view")) showReports();
+  else if (path === "/log" && can("log", "view")) showLog();
+  else if (path === "/settings" && can("preferences", "view")) showSettings();
+  else if (path.startsWith("/backend") && isAdmin()) openBackendPage(path);
+  replacePageUrl = remember;
+});

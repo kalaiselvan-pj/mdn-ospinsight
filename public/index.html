@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>M Insight</title>
-  <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=types38">
+  <link rel="icon" type="image/png" href="/logo.png?v=tab1">
+  <link rel="stylesheet" href="/styles.css?v=users6">
   <script>
     (function () {
       function inWorkspace(event) {
@@ -167,7 +167,7 @@
         </div>
         <div id="chart-tip" hidden></div>
       </section>
-      <div class="map-tools">
+      <div class="map-tools" hidden>
         <button type="button" id="base-map-btn" title="Base Maps">▦</button>
         <div class="zoom-history">
           <button type="button" id="back-view" title="Go to last map view">‹</button>
@@ -207,6 +207,16 @@
       </div>
     </div>
   </div>
-  <script src="/app.js?v=types38"></script>
+  <div id="logout-ask" hidden>
+    <div class="logout-ask-card" role="dialog" aria-labelledby="logout-ask-title">
+      <h3 id="logout-ask-title">Confirm</h3>
+      <p>Are you sure you want to leave this session?</p>
+      <div class="logout-ask-actions">
+        <button type="button" id="logout-ask-no">Cancel</button>
+        <button type="button" id="logout-ask-yes">Log out</button>
+      </div>
+    </div>
+  </div>
+  <script src="/app.js?v=users8"></script>
 </body>
 </html>

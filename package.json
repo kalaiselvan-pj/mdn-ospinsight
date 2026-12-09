@@ -10,7 +10,8 @@
     "dump": "node scripts/make-dump.js",
     "restore": "node scripts/restore-db.js",
     "harvest": "node scripts/harvest-osp.js",
-    "import": "node scripts/import-data.js"
+    "import": "node scripts/import-data.js",
+    "seed": "node scripts/seed-backend.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

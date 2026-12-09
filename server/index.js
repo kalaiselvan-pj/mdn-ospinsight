@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import path from "path";
 import { fileURLToPath } from "url";
 import express from "express";
@@ -8,6 +9,7 @@ import { pool, ensureSchema, ensureAccess, seedUser, seedAdmin, seedNetwork, log
 import { ACTIONS, ROLES, TABS, allRoles, allowed, defaultPermissions, roleLabel, sanitizePermissions, setExtraRoles } from "./access.js";
 import { geometryBounds, styleFor, DEFAULT_STYLES } from "../scripts/geo.js";
 import { importData } from "../scripts/import-data.js";
+import { seedBackendSettings } from "./seed-backend.js";
 import { applySpliceConnections, connectionsFromDiagram, mapOspTypes } from "./osp-reports.js";
 import { ISP_CREATED_MESSAGE, ISP_ID_FIELD, ISP_KIND_TO_TYPE, ISP_TABLE, ISP_XTYPES, isIspType, ispDefaultProperties, ispPointGeometry } from "./isp.js";
 
@@ -523,9 +525,51 @@ app.get("/api/health", async (_req, res) => {
   }
 });
 
+const loginKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+const loginNonces = new Map();
+
+function loginNonce() {
+  const now = Date.now();
+  for (const [nonce, expires] of loginNonces) {
+    if (expires <= now) loginNonces.delete(nonce);
+  }
+  const nonce = crypto.randomBytes(16).toString("base64url");
+  loginNonces.set(nonce, now + 2 * 60 * 1000);
+  return nonce;
+}
+
+function readLoginPassword(body) {
+  const nonce = String(body?.nonce || "");
+  const expires = loginNonces.get(nonce);
+  loginNonces.delete(nonce);
+  if (!expires || expires <= Date.now()) return "";
+  try {
+    const plain = crypto.privateDecrypt(
+      { key: loginKey.privateKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
+      Buffer.from(String(body?.password || ""), "base64")
+    );
+    const payload = JSON.parse(plain.toString("utf8"));
+    if (payload.nonce !== nonce) return "";
+    return String(payload.password || "");
+  } catch {
+    return "";
+  }
+}
+
+app.get("/api/login/key", (_req, res) => {
+  res.json({
+    publicKey: loginKey.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+    nonce: loginNonce()
+  });
+});
+
 app.post("/api/login", async (req, res) => {
   const username = String(req.body.username || "").trim();
-  const password = String(req.body.password || "");
+  const password = readLoginPassword(req.body);
+  if (!password) {
+    res.status(401).json({ error: "Login or password is incorrect" });
+    return;
+  }
   const result = await pool.query(
     "SELECT id, username, display_name, email, role, active, permissions, password_hash FROM users WHERE username = $1",
     [username]
@@ -4069,6 +4113,10 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static(path.join(__dirname, "..", "public")));
+app.get(/^\/(?!api(?:\/|$)).*/, (req, res, next) => {
+  if (path.extname(req.path)) return next();
+  res.sendFile(path.join(__dirname, "..", "public", "index.html"));
+});
 
 const port = Number(process.env.PORT || 8080);
 
