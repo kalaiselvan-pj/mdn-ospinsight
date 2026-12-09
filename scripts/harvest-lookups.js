@@ -36,7 +36,10 @@ await request(`${base}/ospauth/OAuth/Authorize?scope=afo&client_id=${process.env
 const auth = await request(`${base}/OSPAuth/OAuth/Authenticate`, {
   method: "POST",
   headers: { "content-type": "application/x-www-form-urlencoded" },
-  body: new URLSearchParams({ login: process.env.OSP_USER || "", password: process.env.OSP_PASSWORD || "" })
+  body: new URLSearchParams({
+    login: process.env.OSP_USER || process.env.SEED_USER || "",
+    password: process.env.OSP_PASSWORD || process.env.SEED_PASSWORD || ""
+  })
 });
 const html = await auth.text();
 const match = html.match(/CODE='([^']+)'/);
@@ -67,7 +70,14 @@ async function api(pathname, body) {
 }
 
 const defaults = {};
-for (const key of ["City", "State", "Zip", "Install Company", "Stage", "Designation", "Priority", "Floors", "Owner", "Cable Size", "Units", "Initiator", "Term. Point Designation", "Saved Route Designation", "Manufacturer", "MEDIANET WIFI"]) {
+for (const key of [
+  "City", "State", "Zip", "Install Company", "Stage", "Designation", "Priority", "Floors",
+  "Owner", "Cable Size", "Units", "Medium Units", "Initiator", "Term. Point Designation",
+  "Saved Route Designation", "Manufacturer", "manufacturer", "MEDIANET WIFI", "Placement",
+  "Designated", "Plate Marking", "Pole Designation", "Pole Type", "Aerial Strand Type",
+  "Category", "Connector Type", "Directions", "Side", "Status", "Strand Status", "Route Status",
+  "planpxDesignation", "planlxDesignation", "planpxType", "planlxType"
+]) {
   try {
     defaults[key] = await api("/web9/Ws/defaults", { networkId: 1, s1: key });
     const rows = Array.isArray(defaults[key]) ? defaults[key] : [];
@@ -79,7 +89,7 @@ for (const key of ["City", "State", "Zip", "Install Company", "Stage", "Designat
 }
 
 const materials = {};
-for (const materialType of ["spt", "tpt", "bdgt", "apt", "spant", "devicetype", "splitter", "sla", "poletype", "dbt"]) {
+for (const materialType of ["spt", "tpt", "bdgt", "apt", "spant", "devicetype", "splitter", "sla", "poletype", "dbt", "rackt", "eqpt", "roomt", "floort"]) {
   try {
     materials[materialType] = await api("/web9/materialscontroller/materials", {
       httpVerb: "get",

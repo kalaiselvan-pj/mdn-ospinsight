@@ -9,6 +9,7 @@ import { ACTIONS, ROLES, TABS, allRoles, allowed, defaultPermissions, roleLabel,
 import { geometryBounds, styleFor, DEFAULT_STYLES } from "../scripts/geo.js";
 import { importData } from "../scripts/import-data.js";
 import { applySpliceConnections, connectionsFromDiagram, mapOspTypes } from "./osp-reports.js";
+import { ISP_CREATED_MESSAGE, ISP_ID_FIELD, ISP_KIND_TO_TYPE, ISP_TABLE, ISP_XTYPES, isIspType, ispDefaultProperties, ispPointGeometry } from "./isp.js";
 
 dotenv.config();
 
@@ -28,8 +29,158 @@ const TYPE_LABELS = {
   sla: "Slack Loop",
   db: "Duct Bank",
   pln: "Aerial Strand",
-  doc: "Document"
+  doc: "Document",
+  room: "Room",
+  floor: "Floor",
+  rack: "Rack",
+  eqp: "Equipment"
 };
+
+const OSPI_STYLE_DEFAULTS = {
+  ap: ["P", "#c0c0c0", "#000000", "2", ""],
+  bdg: ["P", "#f0f0f0", "#800080", "2", ""],
+  cab: ["L", "#008000", "2", ""],
+  db: ["L", "#F0F0F0", "4", ""],
+  linefn: ["L", "#000000", "", "2", ""],
+  planl: ["L", "#F0F0F0", "", "2", ""],
+  pln: ["L", "#000000", "", "2", ""],
+  pointfn: ["P", "#008000", "#000000", "2", ""],
+  polygonfn: ["P", "#008000", "#000000", "2", ""],
+  sla: ["P", "#008000", "#000000", "2", ""],
+  sp: ["P", "#ffff00", "#000000", "2", ""],
+  tp: ["P", "#0000FF", "#000000", "2", ""]
+};
+
+const MI_STYLE_DEFAULTS = {
+  ap: ["P", "#FF0000ff", "#FF0000", "2", ""],
+  bdg: ["P", "#E0E0E0ff", "#800080", "2", ""],
+  cab: ["L", "#0B5394", "2", ""],
+  db: ["L", "#00FFFF", "4", ""],
+  planl: ["L", "#FF0000", "2", ""],
+  pln: ["L", "#000000", "1", ""],
+  sla: ["P", "#F1C232ff", "#000000", "1", ""],
+  sp: ["P", "#FFFF00ff", "#000000", "1", ""],
+  tp: ["P", "#0000FFff", "#000000", "1", "1,5"]
+};
+
+const THEME_CUSTOM_STYLE_TYPES = {
+  ap: "Access Point",
+  pln: "Aerial Strand",
+  bdg: "Building",
+  cab: "Cable Span",
+  doc: "Document",
+  db: "Ductbank",
+  planl: "Plan line",
+  planp: "Plan point",
+  pole: "Pole",
+  sla: "Slack",
+  sp: "Splice Point",
+  tp: "Term Point"
+};
+
+const OSPI_STYLE_LABELS = {
+  ap: "Access Point",
+  bdg: "Building",
+  cab: "Cable",
+  db: "Duct Bank",
+  linefn: "Line Field Note",
+  planl: "Plan Line",
+  pln: "Aerial Strand",
+  pointfn: "Point Field Note",
+  polygonfn: "Polygon Field Note",
+  sla: "Slack",
+  sp: "Splice Point",
+  tp: "Termination Point"
+};
+
+function ospiHex6(color) {
+  if (!color) return "#000000";
+  let value = String(color).trim();
+  if (value[0] !== "#") value = `#${value}`;
+  if (/^#[0-9a-fA-F]{3}$/.test(value)) {
+    return `#${value[1]}${value[1]}${value[2]}${value[2]}${value[3]}${value[3]}`;
+  }
+  if (/^#[0-9a-fA-F]{8}$/.test(value)) return value.slice(0, 7);
+  if (/^#[0-9a-fA-F]{6}$/.test(value)) return value;
+  return "#000000";
+}
+
+function ospiPartsToStyle(parts) {
+  if (!Array.isArray(parts) || !parts.length) return null;
+  const kind = String(parts[0] || "");
+  if (kind === "L") {
+    const skip = parts.length >= 5 && String(parts[2] || "") === "";
+    const pattern = String((skip ? parts[4] : parts[3]) || "").replace(/[\[\]]/g, "").trim();
+    return {
+      kind: "line",
+      stroke: ospiHex6(parts[1]),
+      weight: Number(skip ? parts[3] : parts[2]) || 2,
+      dash: Boolean(pattern)
+    };
+  }
+  if (kind === "P") {
+    return {
+      kind: "polygon",
+      fill: ospiHex6(parts[1]),
+      stroke: ospiHex6(parts[2] || parts[1]),
+      weight: Number(parts[3]) || 2,
+      dash: Boolean(String(parts[4] || "").replace(/[\[\]]/g, "").trim())
+    };
+  }
+  if (kind === "PT") {
+    return { kind: "point", fill: ospiHex6(parts[1]), stroke: "#000000", weight: 1 };
+  }
+  return null;
+}
+
+function normalizeOspiStyle(xType, value) {
+  const fallback = OSPI_STYLE_DEFAULTS[xType] || ["P", "#909090", "#000000", "2", ""];
+  const parts = Array.isArray(value) ? value.map((item) => String(item ?? "")) : fallback;
+  if (!parts.length) return fallback;
+  const kind = parts[0] === "L" || parts[0] === "PT" ? parts[0] : "P";
+  if (kind === "L") {
+    if (parts.length >= 5 && parts[2] === "") {
+      return ["L", parts[1] || "#000000", "", parts[3] || "2", parts[4] || ""];
+    }
+    return ["L", parts[1] || "#000000", parts[2] || "2", parts[3] || ""];
+  }
+  if (kind === "PT") return ["PT", parts[1] || "#909090", parts[2] || "fas fa-circle"];
+  return ["P", parts[1] || "#909090", parts[2] || "#000000", parts[3] || "2", parts[4] || ""];
+}
+
+function ospiRenderMode(catalogRows) {
+  const row = (catalogRows || []).find((item) => item.category === "ospi_style" && item.properties && item.properties.render != null);
+  return Number(row?.properties?.render) === 0 ? 0 : 1;
+}
+
+function mergeOspiDefaultStyles(catalogRows) {
+  const styles = { ...DEFAULT_STYLES };
+  const render = ospiRenderMode(catalogRows);
+  for (const row of catalogRows || []) {
+    if (row.category !== "ospi_style") continue;
+    const parts = render === 0 ? (row.properties?.mistyle || row.properties?.ospstyle) : row.properties?.ospstyle;
+    const parsed = ospiPartsToStyle(parts);
+    if (!parsed || !styles[row.object_type]) continue;
+    styles[row.object_type] = { ...styles[row.object_type], ...parsed };
+  }
+  return styles;
+}
+
+function ospiStyleRows(catalogRows) {
+  const byType = {};
+  const render = ospiRenderMode(catalogRows);
+  for (const row of catalogRows || []) {
+    if (row.category !== "ospi_style") continue;
+    byType[row.object_type] = row.properties || {};
+  }
+  return Object.keys(OSPI_STYLE_DEFAULTS).map((xType) => ({
+    xType,
+    name: OSPI_STYLE_LABELS[xType] || xType,
+    render,
+    ospstyle: normalizeOspiStyle(xType, byType[xType]?.ospstyle || OSPI_STYLE_DEFAULTS[xType]),
+    mistyle: normalizeOspiStyle(xType, byType[xType]?.mistyle || MI_STYLE_DEFAULTS[xType] || OSPI_STYLE_DEFAULTS[xType])
+  }));
+}
 
 async function auth(req, res, next) {
   const header = req.headers.authorization || "";
@@ -118,7 +269,11 @@ const LINK_FIELD_TO_TYPE = {
   cableid: "cab",
   poleid: "pole",
   planlineid: "planl",
-  planpointid: "planp"
+  planpointid: "planp",
+  roomid: "room",
+  rackid: "rack",
+  floorid: "floor",
+  equipmentid: "eqp"
 };
 
 const XTABLE_TO_TYPE = {
@@ -132,7 +287,11 @@ const XTABLE_TO_TYPE = {
   pole: "pole",
   fibermngr: "tp",
   term_point: "tp",
-  termination: "tp"
+  termination: "tp",
+  room: "room",
+  rack: "rack",
+  floor: "floor",
+  equipment: "eqp"
 };
 
 const REVERSE_LINKS = {
@@ -201,12 +360,29 @@ async function loadRelated(row) {
     for (const item of found.rows) add(item, reverseField);
   }
 
+  if (row.x_type === "bdg" && row.source_id) {
+    const hosted = await pool.query(
+      `SELECT id, x_type, source_id, name, style, centroid_lng, centroid_lat
+       FROM features
+       WHERE network_id = $1 AND id <> $2 AND x_type = ANY($3::text[])
+         AND (
+           (properties->>'buildingid') = $4
+           OR ((properties->>'x_table') = 'building' AND (properties->>'x_id') = $4)
+         )
+       ORDER BY x_type, name
+       LIMIT 80`,
+      [row.network_id, row.id, ISP_XTYPES, String(row.source_id)]
+    );
+    for (const item of hosted.rows) add(item, item.x_type);
+  }
+
   const pad = 0.00008;
   const nearby = await pool.query(
     `SELECT id, x_type, source_id, name, style, centroid_lng, centroid_lat
      FROM features
      WHERE network_id = $1 AND id <> $2
        AND max_lng >= $3 AND min_lng <= $4 AND max_lat >= $5 AND min_lat <= $6
+       AND x_type NOT IN ('room', 'floor', 'rack', 'eqp')
      ORDER BY x_type, name
      LIMIT 24`,
     [
@@ -385,7 +561,7 @@ app.get("/api/bootstrap", auth, async (req, res) => {
     googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || "",
     user: req.user,
     typeLabels: TYPE_LABELS,
-    defaultStyles: DEFAULT_STYLES,
+    defaultStyles: mergeOspiDefaultStyles(catalog.rows),
     networks: networks.rows,
     fieldDefs: defs.rows,
     catalog: catalog.rows,
@@ -402,6 +578,7 @@ app.get("/api/reports", auth, permit("reports", "view"), async (_req, res) => {
         SELECT n.name, count(f.id)::int AS count
         FROM networks n
         LEFT JOIN features f ON f.network_id = n.id
+          AND f.x_type NOT IN ('room', 'floor', 'rack', 'eqp')
         GROUP BY n.name
         ORDER BY n.name
       `),
@@ -443,7 +620,7 @@ app.get("/api/features", auth, permit("network", "view"), async (req, res) => {
     params.push(types);
     typeSql = ` AND x_type = ANY($${params.length})`;
   }
-  const boundsSql = `network_id = $1 AND max_lng >= $2 AND min_lng <= $3 AND max_lat >= $4 AND min_lat <= $5`;
+  const boundsSql = `network_id = $1 AND max_lng >= $2 AND min_lng <= $3 AND max_lat >= $4 AND min_lat <= $5 AND x_type NOT IN ('room', 'floor', 'rack', 'eqp')`;
   const count = await pool.query(`SELECT count(*)::int AS count FROM features WHERE ${boundsSql}${typeSql}`, params);
   if (req.query.countOnly === "1" || zoom < 16) {
     res.json({ mode: "overview", total: count.rows[0].count, features: [] });
@@ -474,14 +651,16 @@ app.get("/api/features", auth, permit("network", "view"), async (req, res) => {
   const spanIds = [...new Set(result.rows.map((row) => row.span_id).filter((id) => Number.isFinite(id)))];
   const locateBySpan = new Map();
   const commentBySpan = new Map();
+  const designatedBySpan = new Map();
   if (spanIds.length) {
     const located = await pool.query(
-      "SELECT span_id, properties->>'locateid' AS locateid, properties->>'comments' AS comments FROM span_details WHERE span_id = ANY($1::int[])",
+      "SELECT span_id, properties->>'locateid' AS locateid, properties->>'comments' AS comments, properties->>'designated' AS designated FROM span_details WHERE span_id = ANY($1::int[])",
       [spanIds]
     );
     for (const row of located.rows) {
       locateBySpan.set(row.span_id, row.locateid || "");
       commentBySpan.set(row.span_id, row.comments || "");
+      designatedBySpan.set(row.span_id, row.designated || "");
     }
   }
   res.json({
@@ -500,7 +679,7 @@ app.get("/api/features", auth, permit("network", "view"), async (req, res) => {
       spanId: Number.isFinite(row.span_id) ? row.span_id : null,
       cableId: Number.isFinite(row.cable_id) ? row.cable_id : row.x_type === "cab" ? row.source_id : null,
       locateId: locateBySpan.get(row.span_id) || row.locate_id || "",
-      ...(row.x_type === "cab" ? { comments: commentBySpan.get(row.span_id) || "" } : {}),
+      ...(row.x_type === "cab" ? { comments: commentBySpan.get(row.span_id) || "", designated: designatedBySpan.get(row.span_id) || "" } : {}),
       ...(row.x_type === "tp" ? { designation: row.designation || "" } : {})
     }))
   });
@@ -523,6 +702,7 @@ app.get("/api/identify", auth, permit("network", "view"), async (req, res) => {
      FROM features
      WHERE network_id = $1
        AND max_lng >= $2 AND min_lng <= $3 AND max_lat >= $4 AND min_lat <= $5
+       AND x_type NOT IN ('room', 'floor', 'rack', 'eqp')
      ORDER BY id
      LIMIT 120`,
     [networkId, lng - pad, lng + pad, lat - pad, lat + pad]
@@ -569,8 +749,42 @@ app.get("/api/features/:id", auth, permit("network", "view"), async (req, res) =
   const row = result.rows[0];
   const payload = featureRow(row, true);
   payload.related = await loadRelated(row);
+  payload.ispOptions = await loadIspOptions(row);
   res.json(payload);
 });
+
+async function loadIspOptions(row) {
+  const props = row.properties && typeof row.properties === "object" ? row.properties : {};
+  const buildingId = row.x_type === "bdg"
+    ? Number(row.source_id)
+    : Number(props.buildingid || (String(props.x_table || "").toLowerCase() === "building" ? props.x_id : 0));
+  const parentId = Number.isFinite(buildingId) && buildingId > 0 ? buildingId : 0;
+  if (!parentId) {
+    return { floors: [], rooms: [], racks: [] };
+  }
+  const hosted = await pool.query(
+    `SELECT id, x_type, source_id, name, properties
+     FROM features
+     WHERE network_id = $1 AND x_type = ANY($2::text[])
+       AND (
+         (properties->>'buildingid') = $3
+         OR ((properties->>'x_table') = 'building' AND (properties->>'x_id') = $3)
+       )
+     ORDER BY x_type, name`,
+    [row.network_id, ISP_XTYPES, String(parentId)]
+  );
+  const option = (item) => ({
+    id: item.id,
+    sourceId: item.source_id,
+    name: item.name || String(item.source_id),
+    roomid: item.properties?.roomid ?? null
+  });
+  return {
+    floors: hosted.rows.filter((item) => item.x_type === "floor").map(option),
+    rooms: hosted.rows.filter((item) => item.x_type === "room").map(option),
+    racks: hosted.rows.filter((item) => item.x_type === "rack").map(option)
+  };
+}
 
 function fiberInRange(connection, side, num) {
   if (connection[`${side}Kind`] !== "span") return false;
@@ -1432,6 +1646,13 @@ function cableCoreColor(comments) {
   return keys.length === 1 ? CABLE_CORE_COLOR[keys[0]] : "";
 }
 
+function designatedCableColor(designated, comments) {
+  const value = String(designated || "").trim();
+  if (/^drop cable$/i.test(value)) return "#32FEFE";
+  if (/^backbone$/i.test(value)) return cableCoreColor(comments) || CABLE_CORE_COLOR["12C"];
+  return "";
+}
+
 const SPAN_ATTRIBUTE_FIELDS = [
   "user1", "spantypeid", "length", "units", "owner", "medium", "designated",
   "workorderid", "installcompany", "stage", "installdate", "comments", "installcomments",
@@ -1456,10 +1677,6 @@ app.put("/api/features/:id/span-attributes", auth, (req, res, next) => {
     return;
   }
   const current = await pool.query("SELECT properties FROM span_details WHERE span_id = $1", [spanId]);
-  if (!current.rowCount) {
-    res.status(404).json({ error: "Span attributes were not found" });
-    return;
-  }
   const incoming = req.body?.fields && typeof req.body.fields === "object" ? req.body.fields : {};
   const keys = Object.keys(incoming).filter((key) => SPAN_ATTRIBUTE_FIELDS.includes(key));
   if (!keys.length) {
@@ -1479,7 +1696,20 @@ app.put("/api/features/:id/span-attributes", auth, (req, res, next) => {
     const match = String(row.name || "").match(/(\d+)\s*C/i);
     if (match) sizes.add(`${match[1]}C`);
   });
-  const stored = { ...(current.rows[0].properties || {}) };
+  let stored = current.rowCount ? { ...(current.rows[0].properties || {}) } : {
+    spanid: spanId,
+    locateid: feature.rows[0].properties?.locateid || "",
+    comments: "",
+    units: "m"
+  };
+  if (!current.rowCount) {
+    await pool.query(
+      `INSERT INTO span_details (span_id, properties, fetched_at)
+       VALUES ($1, $2::jsonb, now())
+       ON CONFLICT (span_id) DO NOTHING`,
+      [spanId, JSON.stringify(stored)]
+    );
+  }
   const next = { ...stored };
   for (const key of keys) {
     const value = incoming[key];
@@ -1511,9 +1741,11 @@ app.put("/api/features/:id/span-attributes", auth, (req, res, next) => {
       }
       next.units = text || null;
     } else if (["owner", "workorderid", "installcompany", "stage"].includes(key)) {
-      const text = value == null ? "" : String(value);
+      let text = value == null ? "" : String(value);
+      if (text === "New Dropdown Item") text = "";
       const currentValue = stored[key] == null ? "" : String(stored[key]);
-      if (text && text !== currentValue && !allowedValue(key, text)) {
+      const hasList = catalog.rows.some((row) => row.object_type === key && String(row.value ?? "") !== "");
+      if (text && text !== currentValue && hasList && !allowedValue(key, text)) {
         res.status(400).json({ error: "That value is not in the stored list" });
         return;
       }
@@ -1549,6 +1781,15 @@ app.put("/api/features/:id/span-attributes", auth, (req, res, next) => {
         [feature.rows[0].id, Object.values(CABLE_CORE_COLOR).map((item) => item.toUpperCase())]
       );
     }
+  }
+  const designatedStroke = designatedCableColor(next.designated, next.comments);
+  if (designatedStroke) {
+    await pool.query(
+      `UPDATE features
+       SET style = jsonb_set(COALESCE(style, '{"kind":"line","stroke":"#008000","weight":2}'::jsonb), '{stroke}', to_jsonb($2::text), true)
+       WHERE id = $1 AND x_type = 'cab'`,
+      [feature.rows[0].id, designatedStroke]
+    );
   }
   if (keys.includes("locateid")) {
     await pool.query(
@@ -2126,7 +2367,11 @@ const OBJECT_NUMBERS = {
   db: { field: "ductbankid", prefix: "DB-", pad: 0 },
   pln: { field: "strandid", prefix: "PLN-", pad: 0 },
   doc: { field: "docid", prefix: "DOC-", pad: 0 },
-  cab: { field: "cableid", prefix: "", pad: 0 }
+  cab: { field: "cableid", prefix: "", pad: 0 },
+  room: { field: "roomid", prefix: "RM-", pad: 5 },
+  floor: { field: "floorid", prefix: "FLOOR-", pad: 5 },
+  rack: { field: "rackid", prefix: "RK-", pad: 5 },
+  eqp: { field: "equipmentid", prefix: "EQ-", pad: 5 }
 };
 
 function localStamp(date = new Date()) {
@@ -2134,17 +2379,49 @@ function localStamp(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-function numberedName(xType, id, spanId) {
-  if (xType === "cab") return `${spanId} ( segment ${id} )`;
-  const spec = OBJECT_NUMBERS[xType];
-  if (!spec) return `${xType}-${id}`;
-  const text = spec.pad ? String(id).padStart(spec.pad, "0") : String(id);
-  return `${spec.prefix}${text}`;
+const DEFAULT_NAME_KEYS = {
+  ap: "access_point prefix",
+  bdg: "building prefix",
+  db: "ductbank prefix",
+  pole: "pole prefix",
+  rack: "rack prefix",
+  room: "room prefix",
+  sp: "enclosure prefix",
+  tp: "fibermngr prefix"
+};
+
+async function objectNumberSpec(client, xType) {
+  const fallback = OBJECT_NUMBERS[xType] || { field: "", prefix: "", pad: 0 };
+  const key = DEFAULT_NAME_KEYS[xType];
+  if (!key) return fallback;
+  const result = await client.query(
+    `SELECT properties FROM catalog_items
+     WHERE category = 'default_object_name' AND object_type = $1
+     ORDER BY id LIMIT 1`,
+    [key]
+  );
+  const properties = result.rows[0]?.properties;
+  if (!properties || typeof properties !== "object") return fallback;
+  const prefix = properties.s2 == null ? fallback.prefix : String(properties.s2);
+  const pad = Number(properties.n1);
+  return {
+    field: fallback.field,
+    prefix,
+    pad: Number.isFinite(pad) ? pad : fallback.pad
+  };
 }
 
-async function nextNumber(client, networkId, xType) {
+function numberedName(xType, id, spanId, spec) {
+  if (xType === "cab") return `${spanId} ( segment ${id} )`;
+  const used = spec || OBJECT_NUMBERS[xType];
+  if (!used) return `${xType}-${id}`;
+  const text = used.pad ? String(id).padStart(used.pad, "0") : String(id);
+  return `${used.prefix}${text}`;
+}
+
+async function nextNumber(client, networkId, xType, spec) {
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`feature:${networkId}:${xType}`]);
-  const spec = OBJECT_NUMBERS[xType] || { field: "", prefix: "", pad: 0 };
+  spec = spec || await objectNumberSpec(client, xType);
   const source = await client.query(
     "SELECT COALESCE(MAX(source_id), 0)::int AS n FROM features WHERE network_id = $1 AND x_type = $2",
     [networkId, xType]
@@ -2196,8 +2473,8 @@ app.post("/api/features", auth, permit("network", "create"), async (req, res) =>
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const sourceId = await nextNumber(client, networkId, cleaned.xType);
-    const spec = OBJECT_NUMBERS[cleaned.xType];
+    const spec = await objectNumberSpec(client, cleaned.xType);
+    const sourceId = await nextNumber(client, networkId, cleaned.xType, spec);
     const stamp = localStamp();
     cleaned.properties[spec?.field || "sourceid"] = sourceId;
     if (cleaned.xType === "cab") {
@@ -2208,7 +2485,7 @@ app.post("/api/features", auth, permit("network", "create"), async (req, res) =>
       cleaned.properties.x_id = cleaned.properties.x_id || spanId;
       cleaned.name = numberedName("cab", sourceId, spanId);
     } else if (!cleaned.name) {
-      cleaned.name = numberedName(cleaned.xType, sourceId);
+      cleaned.name = numberedName(cleaned.xType, sourceId, undefined, spec);
     }
     cleaned.properties.name = cleaned.name;
     if (cleaned.properties.gpslatitude == null) cleaned.properties.gpslatitude = cleaned.bounds.centroidLat;
@@ -2264,6 +2541,448 @@ app.post("/api/features", auth, permit("network", "create"), async (req, res) =>
   } finally {
     client.release();
   }
+});
+
+app.post("/api/features/:id/isp", auth, permit("network", "create"), async (req, res) => {
+  const parentResult = await pool.query("SELECT * FROM features WHERE id = $1", [Number(req.params.id)]);
+  if (!parentResult.rowCount) {
+    res.status(404).json({ error: "Feature not found" });
+    return;
+  }
+  const parent = parentResult.rows[0];
+  if (!["bdg", "ap", "pole", "room", "floor", "rack"].includes(parent.x_type)) {
+    res.status(400).json({ error: "ISP objects can only be created on a building, access point, pole, room, floor or rack" });
+    return;
+  }
+  const xType = ISP_KIND_TO_TYPE[req.body.kind] || ISP_KIND_TO_TYPE[req.body.xType];
+  if (!isIspType(xType)) {
+    res.status(400).json({ error: "kind must be Room, Floor, Rack or Equipment" });
+    return;
+  }
+  const geometry = ispPointGeometry(parent);
+  if (!geometry) {
+    res.status(400).json({ error: "The parent object has no location" });
+    return;
+  }
+  const typeId = req.body.typeId == null || req.body.typeId === "" ? null : Number(req.body.typeId);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const spec = await objectNumberSpec(client, xType);
+    const sourceId = await nextNumber(client, parent.network_id, xType, spec);
+    const stamp = localStamp();
+    const name = numberedName(xType, sourceId, undefined, spec);
+    const properties = ispDefaultProperties({
+      xType,
+      sourceId,
+      name,
+      parent,
+      username: req.user.username,
+      stamp,
+      typeId: Number.isFinite(typeId) ? typeId : null
+    });
+    const idField = ISP_ID_FIELD[xType];
+    properties[idField] = sourceId;
+    properties.name = name;
+    const bounds = geometryBounds(geometry);
+    const style = styleFor(xType, properties);
+    const result = await client.query(
+      `INSERT INTO features (
+        network_id, x_type, source_id, name, geometry, properties, style,
+        min_lng, min_lat, max_lng, max_lat, centroid_lng, centroid_lat
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13)
+      RETURNING *`,
+      [
+        parent.network_id, xType, sourceId, name,
+        JSON.stringify(geometry), JSON.stringify(properties), JSON.stringify(style),
+        bounds.minLng, bounds.minLat, bounds.maxLng, bounds.maxLat,
+        bounds.centroidLng, bounds.centroidLat
+      ]
+    );
+    await client.query("COMMIT");
+    await logAction(req.user.username, "create", {
+      id: result.rows[0].id,
+      xType,
+      name,
+      sourceId,
+      parentId: parent.id,
+      table: ISP_TABLE[xType]
+    });
+    const payload = featureRow(result.rows[0], true);
+    payload.message = ISP_CREATED_MESSAGE[xType];
+    res.json(payload);
+  } catch (error) {
+    await client.query("ROLLBACK");
+    if (error.code === "23505") {
+      res.status(409).json({ error: "That object number was just used. Create it again." });
+      return;
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+});
+
+function patchBuildingId(row) {
+  const props = row.properties && typeof row.properties === "object" ? row.properties : {};
+  if (row.x_type === "bdg") return Number(row.source_id);
+  const buildingId = Number(props.buildingid || 0);
+  if (Number.isFinite(buildingId) && buildingId > 0) return buildingId;
+  if (String(props.x_table || "").toLowerCase() === "building") return Number(props.x_id || 0);
+  return 0;
+}
+
+function patchDeviceKey(xType, sourceId) {
+  return `${xType}_${sourceId}`;
+}
+
+function patchPortRecords(row) {
+  const props = row.properties && typeof row.properties === "object" ? row.properties : {};
+  const stored = props.portRecords && typeof props.portRecords === "object" && !Array.isArray(props.portRecords) ? props.portRecords : {};
+  return Object.keys(stored).map((num) => {
+    const record = stored[num] || {};
+    const portNum = Number(num);
+    return {
+      portid: Number(row.id) * 1000 + portNum,
+      num: portNum,
+      grp: record.grp || "",
+      fiberid: record.fiberId || record.fiberid || "",
+      label: record.label || "",
+      side: record.side || ""
+    };
+  }).sort((a, b) => a.num - b.num);
+}
+
+async function patchPortsForDevice(row) {
+  if (row.x_type === "tp") {
+    const list = await portListPayload(row);
+    return (list.ports || []).map((port) => ({
+      portid: Number(row.id) * 1000 + Number(port.num),
+      num: Number(port.num),
+      grp: port.grp || "",
+      fiberid: port.fiberId || "",
+      label: port.label || "",
+      side: port.side || ""
+    }));
+  }
+  return patchPortRecords(row);
+}
+
+function patchDeviceInfo(row) {
+  const props = row.properties && typeof row.properties === "object" ? row.properties : {};
+  return {
+    id: row.id,
+    xId: row.source_id,
+    xType: row.x_type,
+    xName: row.name || "",
+    xTable: row.x_type === "tp" ? "fibermngr" : row.x_type === "eqp" ? "equipment" : row.x_type,
+    roomid: Number(props.roomid || 0) || null,
+    rackid: Number(props.rackid || 0) || null
+  };
+}
+
+async function patchEditorPayload(row) {
+  const buildingId = patchBuildingId(row);
+  const rooms = [];
+  const racks = [];
+  const deviceRows = [];
+  const seen = new Set();
+  const addDevice = (item) => {
+    if (!item || seen.has(item.id) || !["eqp", "tp"].includes(item.x_type)) return;
+    seen.add(item.id);
+    deviceRows.push(item);
+  };
+  if (buildingId > 0) {
+    const hosted = await pool.query(
+      `SELECT * FROM features
+       WHERE network_id = $1 AND x_type = ANY($2::text[])
+         AND (
+           (properties->>'buildingid') = $3
+           OR ((properties->>'x_table') = 'building' AND (properties->>'x_id') = $3)
+         )
+       ORDER BY x_type, name`,
+      [row.network_id, ["room", "rack", "eqp", "tp"], String(buildingId)]
+    );
+    for (const item of hosted.rows) {
+      if (item.x_type === "room") rooms.push({ roomid: item.source_id, name: item.name || "", id: item.id });
+      else if (item.x_type === "rack") {
+        const props = item.properties && typeof item.properties === "object" ? item.properties : {};
+        racks.push({ rackid: item.source_id, name: item.name || "", roomid: Number(props.roomid || 0) || null, id: item.id });
+      } else addDevice(item);
+    }
+  }
+  addDevice(row);
+  const pad = 0.00008;
+  if (row.min_lng != null) {
+    const nearby = await pool.query(
+      `SELECT * FROM features
+       WHERE network_id = $1 AND id <> $2 AND x_type = ANY($3::text[])
+         AND max_lng >= $4 AND min_lng <= $5 AND max_lat >= $6 AND min_lat <= $7
+       ORDER BY x_type, name
+       LIMIT 80`,
+      [
+        row.network_id,
+        row.id,
+        ["eqp", "tp"],
+        Number(row.min_lng) - pad,
+        Number(row.max_lng) + pad,
+        Number(row.min_lat) - pad,
+        Number(row.max_lat) + pad
+      ]
+    );
+    for (const item of nearby.rows) addDevice(item);
+  }
+  const devices = deviceRows.map(patchDeviceInfo).sort((a, b) => String(a.xName).localeCompare(String(b.xName)));
+  const portsByDevice = {};
+  for (const item of deviceRows) {
+    portsByDevice[patchDeviceKey(item.x_type, item.source_id)] = await patchPortsForDevice(item);
+  }
+  const types = await pool.query(
+    `SELECT id, name FROM catalog_items WHERE object_type = 'Patch Type' ORDER BY name`
+  );
+  const patchTypes = types.rowCount
+    ? types.rows.map((item) => ({ id: item.id, text: item.name }))
+    : [{ id: "12C", text: "12C" }, { id: "24C", text: "24C" }];
+  const patchRows = await pool.query(
+    "SELECT * FROM patches WHERE host_id = $1 ORDER BY patchid",
+    [row.id]
+  );
+  const patches = patchRows.rows.map((item) => {
+    const fromDevice = devices.find((device) => device.xType === item.from_x_type && Number(device.xId) === Number(item.from_source_id));
+    const toDevice = devices.find((device) => device.xType === item.to_x_type && Number(device.xId) === Number(item.to_source_id));
+    return {
+      patchid: item.patchid,
+      patchType: item.patch_type || "",
+      length: item.length == null ? "" : item.length,
+      units: item.units || "unk",
+      fromDevice: fromDevice?.xName || "",
+      fromDeviceId: item.from_source_id,
+      fromPortNum: item.from_port,
+      fromPortId: item.from_port_id,
+      fromGroup: item.from_group || "",
+      fromFiber: item.from_fiber || "",
+      fromLabel: item.from_label || "",
+      toDevice: toDevice?.xName || "",
+      toDeviceId: item.to_source_id,
+      toPortNum: item.to_port,
+      toPortId: item.to_port_id,
+      toGroup: item.to_group || "",
+      toFiber: item.to_fiber || "",
+      toLabel: item.to_label || "",
+      fromPort: {
+        xType: item.from_x_type,
+        xId: item.from_source_id,
+        portid: item.from_port_id,
+        num: item.from_port,
+        grp: item.from_group,
+        fiberid: item.from_fiber,
+        label: item.from_label
+      },
+      toPort: {
+        xType: item.to_x_type,
+        xId: item.to_source_id,
+        portid: item.to_port_id,
+        num: item.to_port,
+        grp: item.to_group,
+        fiberid: item.to_fiber,
+        label: item.to_label
+      }
+    };
+  });
+  return {
+    host: {
+      id: row.id,
+      name: row.name || "",
+      sourceId: row.source_id,
+      xType: row.x_type
+    },
+    rooms,
+    racks,
+    devices,
+    portsByDevice,
+    patches,
+    patchTypes,
+    units: ["unk", "m", "ft", "in", "mm"]
+  };
+}
+
+app.get("/api/features/:id/patches", auth, permit("network", "view"), async (req, res) => {
+  const result = await pool.query("SELECT * FROM features WHERE id = $1", [Number(req.params.id)]);
+  if (!result.rowCount) {
+    res.status(404).json({ error: "Feature not found" });
+    return;
+  }
+  res.json(await patchEditorPayload(result.rows[0]));
+});
+
+app.post("/api/features/:id/patches", auth, permit("network", "save"), async (req, res) => {
+  const result = await pool.query("SELECT * FROM features WHERE id = $1", [Number(req.params.id)]);
+  if (!result.rowCount) {
+    res.status(404).json({ error: "Feature not found" });
+    return;
+  }
+  const host = result.rows[0];
+  const action = String(req.body.action || "");
+  if (action === "create") {
+    const from = req.body.from || {};
+    const to = req.body.to || {};
+    if (!from.portid || !to.portid) {
+      res.status(400).json({ error: "Select a from port and a to port" });
+      return;
+    }
+    if (String(from.portid) === String(to.portid) && String(from.xType) === String(to.xType) && String(from.xId) === String(to.xId)) {
+      res.status(400).json({ error: "Duplicate ports selected" });
+      return;
+    }
+    const used = await pool.query(
+      `SELECT id FROM patches
+       WHERE host_id = $1 AND (
+         (from_port_id = $2 AND from_x_type = $3 AND from_source_id = $4)
+         OR (to_port_id = $2 AND to_x_type = $3 AND to_source_id = $4)
+         OR (from_port_id = $5 AND from_x_type = $6 AND from_source_id = $7)
+         OR (to_port_id = $5 AND to_x_type = $6 AND to_source_id = $7)
+       )`,
+      [host.id, from.portid, from.xType, from.xId, to.portid, to.xType, to.xId]
+    );
+    if (used.rowCount) {
+      res.status(400).json({ error: "Selected ports are in use" });
+      return;
+    }
+    const next = await pool.query(
+      "SELECT COALESCE(MAX(patchid), 0)::int + 1 AS n FROM patches WHERE network_id = $1",
+      [host.network_id]
+    );
+    await pool.query(
+      `INSERT INTO patches (
+         network_id, host_id, patchid, patch_type, length, units,
+         from_feature_id, from_x_type, from_source_id, from_port, from_port_id, from_group, from_fiber, from_label,
+         to_feature_id, to_x_type, to_source_id, to_port, to_port_id, to_group, to_fiber, to_label
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+      [
+        host.network_id, host.id, next.rows[0].n, String(req.body.patchType || ""),
+        req.body.length === "" || req.body.length == null ? null : Number(req.body.length),
+        String(req.body.units || "unk"),
+        from.featureId || null, from.xType || null, from.xId || null, from.num || null, from.portid || null,
+        from.grp || "", from.fiberid || "", from.label || "",
+        to.featureId || null, to.xType || null, to.xId || null, to.num || null, to.portid || null,
+        to.grp || "", to.fiberid || "", to.label || ""
+      ]
+    );
+    await logAction(req.user.username, "patch.create", { hostId: host.id, patchid: next.rows[0].n });
+    res.json(await patchEditorPayload(host));
+    return;
+  }
+  if (action === "delete") {
+    const patchid = Number(req.body.patchid);
+    const deleted = await pool.query(
+      "DELETE FROM patches WHERE host_id = $1 AND patchid = $2 RETURNING patchid",
+      [host.id, patchid]
+    );
+    if (!deleted.rowCount) {
+      res.status(404).json({ error: "Patch not found" });
+      return;
+    }
+    await logAction(req.user.username, "patch.delete", { hostId: host.id, patchid });
+    res.json(await patchEditorPayload(host));
+    return;
+  }
+  if (action === "update") {
+    const patchid = Number(req.body.patchid);
+    const updated = await pool.query(
+      `UPDATE patches
+       SET patch_type = COALESCE($3, patch_type),
+           length = $4,
+           units = COALESCE($5, units)
+       WHERE host_id = $1 AND patchid = $2
+       RETURNING patchid`,
+      [
+        host.id,
+        patchid,
+        req.body.patchType == null ? null : String(req.body.patchType),
+        req.body.length === "" || req.body.length == null ? null : Number(req.body.length),
+        req.body.units == null ? null : String(req.body.units)
+      ]
+    );
+    if (!updated.rowCount) {
+      res.status(404).json({ error: "Patch not found" });
+      return;
+    }
+    await logAction(req.user.username, "patch.update", { hostId: host.id, patchid });
+    res.json(await patchEditorPayload(host));
+    return;
+  }
+  res.status(400).json({ error: "Unknown patch action" });
+});
+
+function ispViewNode(row) {
+  const props = row.properties && typeof row.properties === "object" ? row.properties : {};
+  return {
+    id: row.id,
+    xType: row.x_type,
+    xName: row.name || "",
+    xId: row.source_id,
+    floorid: Number(props.floorid || 0) || null,
+    roomid: Number(props.roomid || 0) || null,
+    rackid: Number(props.rackid || 0) || null,
+    children: []
+  };
+}
+
+function sortIspChildren(nodes) {
+  const rank = { floor: 1, room: 2, rack: 3, eqp: 4, tp: 5 };
+  nodes.sort((a, b) => (rank[a.xType] || 9) - (rank[b.xType] || 9) || Number(a.xId) - Number(b.xId) || String(a.xName).localeCompare(String(b.xName)));
+  for (const node of nodes) {
+    if (node.children?.length) sortIspChildren(node.children);
+  }
+}
+
+async function ispViewPayload(row) {
+  const root = ispViewNode(row);
+  const buildingId = patchBuildingId(row);
+  if (!(buildingId > 0) && row.x_type !== "bdg" && row.x_type !== "ap" && row.x_type !== "pole") {
+    return { host: root, tree: root };
+  }
+  const locationId = buildingId > 0 ? buildingId : Number(row.source_id);
+  const hosted = await pool.query(
+    `SELECT id, x_type, source_id, name, properties
+     FROM features
+     WHERE network_id = $1 AND id <> $2 AND x_type = ANY($3::text[])
+       AND (
+         (properties->>'buildingid') = $4
+         OR ((properties->>'x_table') = 'building' AND (properties->>'x_id') = $4)
+         OR ((properties->>'x_table') = 'access_point' AND (properties->>'x_id') = $4)
+         OR ((properties->>'x_table') = 'pole' AND (properties->>'x_id') = $4)
+       )
+     ORDER BY x_type, source_id, name`,
+    [row.network_id, row.id, ["floor", "room", "rack", "eqp", "tp"], String(locationId)]
+  );
+  const nodes = hosted.rows.map(ispViewNode);
+  const byKey = new Map(nodes.map((node) => [`${node.xType}:${node.xId}`, node]));
+  for (const node of nodes) {
+    let parent = root;
+    if (node.xType === "room" && node.floorid) {
+      parent = byKey.get(`floor:${node.floorid}`) || root;
+    } else if (node.xType === "rack") {
+      parent = (node.roomid && byKey.get(`room:${node.roomid}`)) || root;
+    } else if (node.xType === "eqp" || node.xType === "tp") {
+      parent = (node.rackid && byKey.get(`rack:${node.rackid}`))
+        || (node.roomid && byKey.get(`room:${node.roomid}`))
+        || root;
+    }
+    if (parent === node) parent = root;
+    parent.children.push(node);
+  }
+  sortIspChildren(root.children);
+  return { host: root, tree: root };
+}
+
+app.get("/api/features/:id/isp-view", auth, permit("network", "view"), async (req, res) => {
+  const result = await pool.query("SELECT * FROM features WHERE id = $1", [Number(req.params.id)]);
+  if (!result.rowCount) {
+    res.status(404).json({ error: "Feature not found" });
+    return;
+  }
+  res.json(await ispViewPayload(result.rows[0]));
 });
 
 app.put("/api/features/:id", auth, (req, res, next) => {
@@ -2454,6 +3173,682 @@ app.delete("/api/catalog/:id", auth, permit("attributes", "delete"), async (req,
   res.json({ ok: true });
 });
 
+const MATERIAL_TYPE_LABELS = {
+  apt: "Access Point Type",
+  plnt: "Aerial Strand Type",
+  bdgt: "Building Type",
+  dbt: "Duct Bank Type",
+  eqpt: "Equipment Type",
+  devicetype: "PON Splitter Type",
+  patcht: "Patch Type",
+  planlinetype: "Plan Line Type",
+  planpointtype: "Plan Point Type",
+  poletype: "Pole Type",
+  rackt: "Rack Type",
+  spant: "Span Type",
+  spt: "Splice Point Type",
+  tpt: "Term Point Type"
+};
+
+function materialTypeRow(row) {
+  const properties = row.properties && typeof row.properties === "object" ? row.properties : {};
+  return { id: row.id, name: row.name, ...properties };
+}
+
+const MATERIAL_TYPE_LOOKUP = {
+  apt: { lookup: "access_pointtypeid", idField: "access_pointtypeid" },
+  plnt: { lookup: "pole_linetypeid", idField: "pole_linetypeid" },
+  bdgt: { lookup: "buildingtypeid", idField: "buildingtypeid" },
+  spt: { lookup: "enclosuretypeid", idField: "enclosuretypeid" },
+  tpt: { lookup: "fibermngrtypeid", idField: "fibermngrtypeid" },
+  spant: { lookup: "spantypeid", idField: "spantypeid" },
+  devicetype: { lookup: "devicetypeid", idField: "devicetypeid" },
+  eqpt: { lookup: "equipmenttypeid", idField: "equipmenttypeid" },
+  rackt: { lookup: "racktypeid", idField: "racktypeid" },
+  dbt: { lookup: "ductbanktypeid", idField: "ductbanktypeid" },
+  patcht: { lookup: "patchtypeid", idField: "patchtypeid" },
+  poletype: { lookup: "poletypeid", idField: "poletypeid" },
+  planlinetype: { lookup: "planlinetypeid", idField: "planlinetypeid" },
+  planpointtype: { lookup: "planpointtypeid", idField: "planpointtypeid" }
+};
+
+async function syncMaterialTypeLookup(objectType) {
+  const key = Object.keys(MATERIAL_TYPE_LABELS).find((item) => MATERIAL_TYPE_LABELS[item] === objectType);
+  const map = key && MATERIAL_TYPE_LOOKUP[key];
+  if (!map) return;
+  const networkId = (await pool.query("SELECT id FROM networks ORDER BY id LIMIT 1")).rows[0]?.id;
+  const rows = await pool.query(
+    `SELECT id, name, properties FROM catalog_items
+     WHERE category = 'material_type' AND object_type = $1
+     ORDER BY CASE WHEN properties->>'xId' ~ '^-?[0-9]+$' THEN (properties->>'xId')::int ELSE id END, id`,
+    [objectType]
+  );
+  await pool.query("DELETE FROM catalog_items WHERE category = 'osp_lookup' AND object_type = $1", [map.lookup]);
+  await pool.query(
+    `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+     VALUES ($1, 'osp_lookup', $2, $3, $4::jsonb)`,
+    [networkId, map.lookup, "(No Assigned Type)", JSON.stringify({ value: "", sort: -1 })]
+  );
+  const seen = new Set([""]);
+  let sort = 0;
+  for (const row of rows.rows) {
+    const properties = row.properties && typeof row.properties === "object" ? row.properties : {};
+    const value = String(properties.xId ?? properties[map.idField] ?? row.id);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const label = key === "tpt" && properties.capacity != null
+      ? `(${properties.capacity} port${Number(properties.capacity) === 1 ? "" : "s"}) ${row.name}`
+      : row.name;
+    await pool.query(
+      `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+       VALUES ($1, 'osp_lookup', $2, $3, $4::jsonb)`,
+      [networkId, map.lookup, label, JSON.stringify({ value, sort, xId: properties.xId ?? value, capacity: properties.capacity ?? null })]
+    );
+    sort += 1;
+  }
+}
+
+app.get("/api/material-types/:key", auth, requireAdmin, permit("types", "view"), async (req, res) => {
+  const objectType = MATERIAL_TYPE_LABELS[req.params.key];
+  if (!objectType) {
+    res.status(404).json({ error: "Type not found" });
+    return;
+  }
+  const result = await pool.query(
+    `SELECT id, name, properties FROM catalog_items
+     WHERE category = 'material_type' AND object_type = $1
+     ORDER BY CASE WHEN properties->>'xId' ~ '^-?[0-9]+$' THEN (properties->>'xId')::int ELSE id END, id`,
+    [objectType]
+  );
+  res.json(result.rows.map(materialTypeRow));
+});
+
+app.post("/api/material-types/:key", auth, requireAdmin, permit("types", "create"), async (req, res) => {
+  const objectType = MATERIAL_TYPE_LABELS[req.params.key];
+  if (!objectType) {
+    res.status(404).json({ error: "Type not found" });
+    return;
+  }
+  const fields = req.body?.fields && typeof req.body.fields === "object" ? req.body.fields : {};
+  const name = String(fields.xName || fields.name || fields.description || fields.product_description || "").trim();
+  const result = await pool.query(
+    `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+     VALUES ($1, 'material_type', $2, $3, $4::jsonb) RETURNING id, name, properties`,
+    [Number(req.body.networkId), objectType, name, JSON.stringify(fields)]
+  );
+  await syncMaterialTypeLookup(objectType);
+  await logAction(req.user.username, "catalog", { objectType, name, action: "create" });
+  res.json(materialTypeRow(result.rows[0]));
+});
+
+app.put("/api/material-types/:id", auth, requireAdmin, permit("types", "edit"), async (req, res) => {
+  const fields = req.body?.fields && typeof req.body.fields === "object" ? req.body.fields : {};
+  const name = String(fields.xName || fields.name || fields.description || fields.product_description || "").trim();
+  const result = await pool.query(
+    `UPDATE catalog_items
+     SET name = $2, properties = $3::jsonb
+     WHERE id = $1 AND category = 'material_type'
+     RETURNING id, name, object_type, properties`,
+    [Number(req.params.id), name, JSON.stringify(fields)]
+  );
+  if (!result.rowCount) {
+    res.status(404).json({ error: "Type record was not found" });
+    return;
+  }
+  await syncMaterialTypeLookup(result.rows[0].object_type);
+  await logAction(req.user.username, "catalog", { id: result.rows[0].id, name, action: "update" });
+  res.json(materialTypeRow(result.rows[0]));
+});
+
+app.delete("/api/material-types/:id", auth, requireAdmin, permit("types", "delete"), async (req, res) => {
+  const result = await pool.query(
+    "DELETE FROM catalog_items WHERE id = $1 AND category = 'material_type' RETURNING id, object_type",
+    [Number(req.params.id)]
+  );
+  if (!result.rowCount) {
+    res.status(404).json({ error: "Type record was not found" });
+    return;
+  }
+  await syncMaterialTypeLookup(result.rows[0].object_type);
+  await logAction(req.user.username, "catalog", { id: Number(req.params.id), action: "delete" });
+  res.json({ ok: true });
+});
+
+const TABLE_ATTRIBUTE_TYPES = {
+  ap: "Access Point",
+  apt: "Access Point Type",
+  pln: "Aerial Strand",
+  plnt: "Aerial Strand Type",
+  bdg: "Building",
+  bdgt: "Building Type",
+  cab: "Cable",
+  reel: "Cable Reel",
+  customer: "Customer",
+  doc: "Document",
+  db: "Duct Bank",
+  dbt: "Duct Bank Type",
+  eqp: "Equipment",
+  eqpt: "Equipment Type",
+  floor: "Floor",
+  id: "Innerduct",
+  linefn: "Line Field Note",
+  link: "Link",
+  microduct: "Microduct",
+  dev: "PON Splitter",
+  devicetype: "PON Splitter Type",
+  patch: "Patch",
+  patcht: "Patch Type",
+  planl: "Plan Line",
+  planlinetype: "Plan Line Type",
+  planp: "Plan Point",
+  planpointtype: "Plan Point Type",
+  pointfn: "Point Field Note",
+  pole: "Pole",
+  pole_attachment: "Pole Attachment",
+  poletype: "Pole Type",
+  polygonfn: "Polygon Field Note",
+  port: "Port",
+  rack: "Rack",
+  rackt: "Rack Type",
+  reg: "Region",
+  ring: "Ring",
+  room: "Room",
+  rt: "Route",
+  sla: "Slack",
+  span: "Cable Span",
+  spanlength: "Span Length",
+  spant: "Span Type",
+  sp: "Splice Point",
+  spt: "Splice Point Type",
+  str: "Strand",
+  sd: "Superduct",
+  task: "Task",
+  tp: "Term Point",
+  tpt: "Term Point Type",
+  wo: "Work Order"
+};
+
+function tableAttributeRow(row) {
+  const properties = row.properties && typeof row.properties === "object" ? row.properties : {};
+  return { id: row.id, name: row.name, ...properties };
+}
+
+app.get("/api/table-attributes/:xType", auth, requireAdmin, permit("attributes", "view"), async (req, res) => {
+  const xType = String(req.params.xType || "");
+  if (!TABLE_ATTRIBUTE_TYPES[xType]) {
+    res.status(404).json({ error: "Table attributes were not found" });
+    return;
+  }
+  const result = await pool.query(
+    `SELECT id, name, properties FROM catalog_items
+     WHERE category = 'table_attribute' AND object_type = $1
+     ORDER BY CASE WHEN properties->>'fieldorder' ~ '^-?[0-9]+$' THEN (properties->>'fieldorder')::int ELSE 0 END, name`,
+    [xType]
+  );
+  res.json(result.rows.map(tableAttributeRow));
+});
+
+app.put("/api/table-attributes/:xType", auth, requireAdmin, permit("attributes", "save"), async (req, res) => {
+  const xType = String(req.params.xType || "");
+  if (!TABLE_ATTRIBUTE_TYPES[xType]) {
+    res.status(404).json({ error: "Table attributes were not found" });
+    return;
+  }
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const networkId = Number(req.body?.networkId) || (await pool.query("SELECT id FROM networks ORDER BY id LIMIT 1")).rows[0]?.id;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM catalog_items WHERE category = 'table_attribute' AND object_type = $1", [xType]);
+    for (const row of rows) {
+      const name = String(row.fieldname || row.name || "");
+      if (!name) continue;
+      const properties = { ...row, xType, fieldname: name };
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         VALUES ($1, 'table_attribute', $2, $3, $4::jsonb)`,
+        [networkId, xType, name, JSON.stringify(properties)]
+      );
+      await client.query(
+        `INSERT INTO field_defs (x_type, fieldname, caption, fieldorder, visible, required)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (x_type, fieldname) DO UPDATE
+         SET caption = EXCLUDED.caption, fieldorder = EXCLUDED.fieldorder,
+             visible = EXCLUDED.visible, required = EXCLUDED.required`,
+        [xType, name, String(row.caption || name), Number(row.fieldorder || 0), Boolean(row.visible), Boolean(row.required)]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  await logAction(req.user.username, "table-attributes", { xType, action: "save" });
+  res.json({ ok: true });
+});
+
+app.post("/api/table-attributes/:xType/reset", auth, requireAdmin, permit("attributes", "save"), async (req, res) => {
+  const xType = String(req.params.xType || "");
+  if (!TABLE_ATTRIBUTE_TYPES[xType]) {
+    res.status(404).json({ error: "Table attributes were not found" });
+    return;
+  }
+  const fieldname = String(req.body?.fieldname || req.body?.name || "");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    if (fieldname) {
+      await client.query(
+        "DELETE FROM catalog_items WHERE category = 'table_attribute' AND object_type = $1 AND name = $2",
+        [xType, fieldname]
+      );
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         SELECT network_id, 'table_attribute', object_type, name, properties
+         FROM catalog_items WHERE category = 'table_attribute_seed' AND object_type = $1 AND name = $2`,
+        [xType, fieldname]
+      );
+    } else {
+      await client.query("DELETE FROM catalog_items WHERE category = 'table_attribute' AND object_type = $1", [xType]);
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         SELECT network_id, 'table_attribute', object_type, name, properties
+         FROM catalog_items WHERE category = 'table_attribute_seed' AND object_type = $1`,
+        [xType]
+      );
+    }
+    const seed = await client.query(
+      fieldname
+        ? "SELECT name, properties FROM catalog_items WHERE category = 'table_attribute_seed' AND object_type = $1 AND name = $2"
+        : "SELECT name, properties FROM catalog_items WHERE category = 'table_attribute_seed' AND object_type = $1",
+      fieldname ? [xType, fieldname] : [xType]
+    );
+    for (const row of seed.rows) {
+      const properties = row.properties && typeof row.properties === "object" ? row.properties : {};
+      await client.query(
+        `INSERT INTO field_defs (x_type, fieldname, caption, fieldorder, visible, required)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (x_type, fieldname) DO UPDATE
+         SET caption = EXCLUDED.caption, fieldorder = EXCLUDED.fieldorder,
+             visible = EXCLUDED.visible, required = EXCLUDED.required`,
+        [xType, row.name, String(properties.caption || row.name), Number(properties.fieldorder || 0), Boolean(properties.visible), Boolean(properties.required)]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  await logAction(req.user.username, "table-attributes", { xType, action: "reset" });
+  const result = await pool.query(
+    `SELECT id, name, properties FROM catalog_items
+     WHERE category = 'table_attribute' AND object_type = $1
+     ORDER BY CASE WHEN properties->>'fieldorder' ~ '^-?[0-9]+$' THEN (properties->>'fieldorder')::int ELSE 0 END, name`,
+    [xType]
+  );
+  res.json(result.rows.map(tableAttributeRow));
+});
+
+app.get("/api/default-names", auth, requireAdmin, permit("types", "view"), async (_req, res) => {
+  const result = await pool.query(
+    `SELECT id, name, object_type, properties FROM catalog_items
+     WHERE category = 'default_object_name' ORDER BY id`
+  );
+  res.json(result.rows.map((row) => {
+    const properties = row.properties && typeof row.properties === "object" ? row.properties : {};
+    return { id: row.id, name: row.name, object_type: row.object_type, ...properties };
+  }));
+});
+
+app.put("/api/default-names", auth, requireAdmin, permit("types", "save"), async (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const networkId = Number(req.body?.networkId) || (await pool.query("SELECT id FROM networks ORDER BY id LIMIT 1")).rows[0]?.id;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM catalog_items WHERE category = 'default_object_name'");
+    for (const row of rows) {
+      const label = String(row.s3 || row.name || "");
+      if (!label) continue;
+      const properties = { ...row, s3: label };
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         VALUES ($1, 'default_object_name', $2, $3, $4::jsonb)`,
+        [networkId, String(row.s1 || row.object_type || label), label, JSON.stringify(properties)]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  await logAction(req.user.username, "default-names", { action: "save" });
+  res.json({ ok: true });
+});
+
+const DROPDOWN_LOOKUP = {
+  City: "city",
+  State: "state",
+  Zip: "zip",
+  "Install Company": "installcompany",
+  Stage: "stage",
+  Priority: "priority",
+  Owner: "owner",
+  "Medium Units": "units",
+  Initiator: "initiator",
+  "Term. Point Designation": "designation",
+  "Pole Designation": "poledesignation",
+  Manufacturer: "manufacturer",
+  Placement: "placement",
+  Designated: "designated",
+  "Plate Marking": "platemarking",
+  "Pole Type": "poletype",
+  "Aerial Strand Type": "aerialstrandtype",
+  Category: "category",
+  "Connector Type": "termtype",
+  Directions: "directions",
+  Side: "side",
+  "Port Status": "status",
+  "building:floors": "floors",
+  "building:city": "city",
+  Floors: "floors",
+  "MEDIANET WIFI": "medianetwifi",
+  "Cable Size": "cablesize",
+  planpxType: "planpxtype",
+  planlxType: "planlxtype",
+  planpxDesignation: "planpxdesignation",
+  planlxDesignation: "planlxdesignation"
+};
+
+async function syncDropdownLookup(client, networkId, name, rows) {
+  const key = DROPDOWN_LOOKUP[name];
+  if (!key) return;
+  await client.query("DELETE FROM catalog_items WHERE category = 'osp_lookup' AND object_type = $1", [key]);
+  await client.query(
+    `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+     VALUES ($1, 'osp_lookup', $2, $3, $4::jsonb)`,
+    [networkId, key, "", JSON.stringify({ value: "", sort: -1 })]
+  );
+  const seen = new Set();
+  let sort = 0;
+  for (const row of rows) {
+    const value = String(row.s2 ?? row.name ?? "");
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    await client.query(
+      `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+       VALUES ($1, 'osp_lookup', $2, $3, $4::jsonb)`,
+      [networkId, key, value, JSON.stringify({ value, sort })]
+    );
+    sort += 1;
+  }
+}
+
+app.get("/api/dropdowns", auth, requireAdmin, permit("types", "view"), async (_req, res) => {
+  const result = await pool.query(
+    `SELECT object_type AS name, COUNT(*) FILTER (WHERE name <> '')::int AS count
+     FROM catalog_items WHERE category = 'osp_dropdown'
+     GROUP BY object_type ORDER BY MIN(id)`
+  );
+  res.json(result.rows);
+});
+
+app.get("/api/dropdowns/items", auth, requireAdmin, permit("types", "view"), async (req, res) => {
+  const name = String(req.query.name || "");
+  if (!name) {
+    res.json([]);
+    return;
+  }
+  const result = await pool.query(
+    `SELECT id, name, properties FROM catalog_items
+     WHERE category = 'osp_dropdown' AND object_type = $1
+     ORDER BY CASE WHEN properties->>'n1' ~ '^-?[0-9]+$' THEN (properties->>'n1')::int ELSE 0 END, id`,
+    [name]
+  );
+  res.json(result.rows.map((row) => {
+    const properties = row.properties && typeof row.properties === "object" ? row.properties : {};
+    return { id: row.id, name: row.name, ...properties, s1: properties.s1 || name, s2: properties.s2 ?? row.name };
+  }).filter((row) => String(row.s2 || row.name || "") !== "" || row.defaultsid));
+});
+
+app.put("/api/dropdowns/items", auth, requireAdmin, permit("types", "save"), async (req, res) => {
+  const name = String(req.body?.name || "");
+  if (!name) {
+    res.status(400).json({ error: "Dropdown was not found" });
+    return;
+  }
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const networkId = Number(req.body?.networkId) || (await pool.query("SELECT id FROM networks ORDER BY id LIMIT 1")).rows[0]?.id;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM catalog_items WHERE category = 'osp_dropdown' AND object_type = $1", [name]);
+    if (!rows.length) {
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         VALUES ($1, 'osp_dropdown', $2, $3, $4::jsonb)`,
+        [networkId, name, "", JSON.stringify({ s1: name })]
+      );
+    }
+    for (const row of rows) {
+      const value = String(row.s2 ?? row.name ?? "");
+      const properties = { ...row, s1: name, s2: value };
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         VALUES ($1, 'osp_dropdown', $2, $3, $4::jsonb)`,
+        [networkId, name, value, JSON.stringify(properties)]
+      );
+    }
+    await syncDropdownLookup(client, networkId, name, rows);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  await logAction(req.user.username, "dropdowns", { name, action: "save" });
+  res.json({ ok: true });
+});
+
+app.get("/api/ospi-styles", auth, requireAdmin, permit("types", "view"), async (_req, res) => {
+  const result = await pool.query(
+    `SELECT object_type, properties FROM catalog_items
+     WHERE category = 'ospi_style' ORDER BY id`
+  );
+  res.json(ospiStyleRows(result.rows.map((row) => ({
+    category: "ospi_style",
+    object_type: row.object_type,
+    properties: row.properties
+  }))));
+});
+
+app.put("/api/ospi-styles", auth, requireAdmin, permit("types", "save"), async (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const networkId = Number(req.body?.networkId) || (await pool.query("SELECT id FROM networks ORDER BY id LIMIT 1")).rows[0]?.id;
+  const client = await pool.connect();
+  const saved = [];
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM catalog_items WHERE category = 'ospi_style'");
+    const render = Number(req.body?.render) === 0 ? 0 : 1;
+    for (const xType of Object.keys(OSPI_STYLE_DEFAULTS)) {
+      const row = rows.find((item) => item.xType === xType) || {};
+      const ospstyle = normalizeOspiStyle(xType, row.ospstyle);
+      const mistyle = normalizeOspiStyle(xType, row.mistyle || MI_STYLE_DEFAULTS[xType] || ospstyle);
+      saved.push({ xType, name: OSPI_STYLE_LABELS[xType] || xType, render, ospstyle, mistyle });
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         VALUES ($1, 'ospi_style', $2, $3, $4::jsonb)`,
+        [networkId, xType, xType, JSON.stringify({ ospstyle, mistyle, render })]
+      );
+      const parsed = ospiPartsToStyle(render === 0 ? mistyle : ospstyle);
+      if (!parsed || !DEFAULT_STYLES[xType]) continue;
+      const nextStyle = { ...DEFAULT_STYLES[xType], ...parsed };
+      await client.query(
+        "UPDATE features SET style = $2::jsonb WHERE x_type = $1",
+        [xType, JSON.stringify(nextStyle)]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  await logAction(req.user.username, "ospi-styles", { action: "save" });
+  const catalog = saved.map((row) => ({ category: "ospi_style", object_type: row.xType, properties: { ospstyle: row.ospstyle, mistyle: row.mistyle, render: row.render } }));
+  res.json({ ok: true, rows: saved, styles: mergeOspiDefaultStyles(catalog) });
+});
+
+function customStyleKind(xType) {
+  const parts = OSPI_STYLE_DEFAULTS[xType];
+  if (parts) return parts[0] === "L" ? "L" : "P";
+  if (["cab", "db", "pln", "planl"].includes(xType)) return "L";
+  return "P";
+}
+
+function customStyleAttrType(xType) {
+  return xType === "cab" ? "span" : xType;
+}
+
+function customStyleDefaultParts(xType, catalogRows) {
+  const kind = customStyleKind(xType);
+  const stored = (catalogRows || []).find((item) => item.category === "ospi_style" && item.object_type === xType);
+  const render = ospiRenderMode(catalogRows);
+  const parts = render === 0
+    ? (stored?.properties?.mistyle || stored?.properties?.ospstyle)
+    : stored?.properties?.ospstyle;
+  return normalizeOspiStyle(xType, parts || OSPI_STYLE_DEFAULTS[xType] || (kind === "L" ? ["L", "#000000", "2", ""] : ["P", "#909090", "#000000", "2", ""]));
+}
+
+async function customStyleFields(xType) {
+  const attrType = customStyleAttrType(xType);
+  const result = await pool.query(
+    `SELECT name, properties FROM catalog_items
+     WHERE category = 'table_attribute' AND object_type = $1
+     ORDER BY CASE WHEN properties->>'fieldorder' ~ '^-?[0-9]+$' THEN (properties->>'fieldorder')::int ELSE 0 END, name`,
+    [attrType]
+  );
+  const fields = result.rows.map((row) => {
+    const properties = row.properties && typeof row.properties === "object" ? row.properties : {};
+    return { property: row.name, caption: properties.caption || row.name };
+  });
+  if (xType === "cab") {
+    const cab = await pool.query(
+      `SELECT name, properties FROM catalog_items
+       WHERE category = 'table_attribute' AND object_type = 'cab' AND name = 'placement' LIMIT 1`
+    );
+    const properties = cab.rows[0]?.properties && typeof cab.rows[0].properties === "object" ? cab.rows[0].properties : {};
+    if (!fields.some((item) => item.property === "cable.placement")) {
+      fields.unshift({ property: "cable.placement", caption: properties.caption || "placement" });
+    }
+  }
+  return fields;
+}
+
+app.get("/api/custom-styles/:xType", auth, requireAdmin, permit("types", "view"), async (req, res) => {
+  const xType = String(req.params.xType || "");
+  if (!THEME_CUSTOM_STYLE_TYPES[xType]) {
+    res.status(404).json({ error: "Custom styles were not found." });
+    return;
+  }
+  const catalog = await pool.query(
+    `SELECT category, object_type, name, properties FROM catalog_items
+     WHERE category IN ('ospi_style', 'custom_style')`
+  );
+  const rows = catalog.rows
+    .filter((item) => item.category === "custom_style" && item.object_type === xType)
+    .map((item, index) => {
+      const properties = item.properties && typeof item.properties === "object" ? item.properties : {};
+      return {
+        ord: Number(properties.ord != null ? properties.ord : index),
+        field: String(properties.field || ""),
+        value: String(properties.value || ""),
+        ospstyle: normalizeOspiStyle(xType, properties.ospstyle),
+        customobjid: Number(properties.customobjid != null ? properties.customobjid : -1),
+        customobjdefid: Number(properties.customobjdefid != null ? properties.customobjdefid : -1)
+      };
+    })
+    .sort((a, b) => a.ord - b.ord);
+  res.json({
+    xType,
+    name: THEME_CUSTOM_STYLE_TYPES[xType],
+    kind: customStyleKind(xType),
+    defaultStyle: customStyleDefaultParts(xType, catalog.rows),
+    fields: await customStyleFields(xType),
+    rows
+  });
+});
+
+app.put("/api/custom-styles/:xType", auth, requireAdmin, (req, res, next) => {
+  if (allowed(req.user, "types", "save") || allowed(req.user, "types", "edit")) {
+    next();
+    return;
+  }
+  res.status(403).json({ error: "You do not have permission for this action" });
+}, async (req, res) => {
+  const xType = String(req.params.xType || "");
+  if (!THEME_CUSTOM_STYLE_TYPES[xType]) {
+    res.status(404).json({ error: "Custom styles were not found." });
+    return;
+  }
+  const incoming = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const networkId = Number(req.body?.networkId) || (await pool.query("SELECT id FROM networks ORDER BY id LIMIT 1")).rows[0]?.id;
+  const client = await pool.connect();
+  const saved = [];
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM catalog_items WHERE category = 'custom_style' AND object_type = $1", [xType]);
+    for (const [index, row] of incoming.entries()) {
+      const field = String(row.field === "cable.placement" ? "placement" : (row.field || ""));
+      const value = String(row.value || "");
+      const ospstyle = normalizeOspiStyle(xType, row.ospstyle);
+      const record = {
+        ord: index,
+        field,
+        value,
+        ospstyle,
+        customobjid: Number(row.customobjid != null ? row.customobjid : -1),
+        customobjdefid: Number(row.customobjdefid != null ? row.customobjdefid : -1)
+      };
+      saved.push(record);
+      await client.query(
+        `INSERT INTO catalog_items (network_id, category, object_type, name, properties)
+         VALUES ($1, 'custom_style', $2, $3, $4::jsonb)`,
+        [networkId, xType, `${index}:${field || "style"}:${value || ""}`, JSON.stringify(record)]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  await logAction(req.user.username, "custom-styles", { action: "save", xType });
+  const catalog = await pool.query(
+    `SELECT category, object_type, name, properties FROM catalog_items
+     WHERE category IN ('ospi_style', 'custom_style')`
+  );
+  res.json({
+    ok: true,
+    xType,
+    name: THEME_CUSTOM_STYLE_TYPES[xType],
+    kind: customStyleKind(xType),
+    defaultStyle: customStyleDefaultParts(xType, catalog.rows),
+    fields: await customStyleFields(xType),
+    rows: saved
+  });
+});
+
 app.put("/api/settings", auth, (req, res, next) => {
   const keys = Object.keys(req.body || {});
   const tab = keys.length === 1 && keys[0] === "themes" ? "themes" : "preferences";
@@ -2557,7 +3952,7 @@ async function saveUser(req, id) {
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { status: 400, error: "Enter a valid email address" };
   if (password && password.length < 8) return { status: 400, error: "Password must be at least 8 characters" };
   if (!id && password.length < 8) return { status: 400, error: "Password must be at least 8 characters" };
-  const permissions = sanitizePermissions(req.body.permissions);
+  const permissions = sanitizePermissions(req.body.permissions, role);
   const userActions = role === "admin";
   permissions.users = { view: userActions, create: userActions, edit: userActions, delete: userActions, save: userActions };
   const duplicate = await pool.query("SELECT id FROM users WHERE lower(username) = lower($1) AND id <> $2", [username, id || 0]);

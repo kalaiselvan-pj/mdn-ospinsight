@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>M Insight</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=draw57">
+  <link rel="stylesheet" href="/styles.css?v=types38">
   <script>
     (function () {
       function inWorkspace(event) {
@@ -87,12 +87,12 @@
 
   <div id="app" hidden>
     <aside id="sidebar">
-      <div class="brand-block">
+      <button class="brand-block" id="app-brand" type="button">
         <img class="app-logo" src="/logo.png" alt="">
         <div>
           <div class="wordmark"><span>M</span> Insight</div>
         </div>
-      </div>
+      </button>
       <h1 id="side-title">Reports</h1>
       <div class="search-wrap">
         <span class="search-icon">⌕</span>
@@ -104,26 +104,35 @@
         <button class="nav-item" data-panel="reports" data-access="reports" type="button"><span class="mi mi-reports"></span>Reports</button>
         <button class="nav-item" data-panel="network" data-access="network" type="button"><span class="mi mi-network"></span>Network<span id="network-badge" class="badge">GPON</span></button>
         <div class="sub" data-for="network" id="network-list"></div>
-        <button class="nav-item" data-panel="types" data-access="types" type="button"><span class="mi mi-types"></span>Default Types<span class="chev">▾</span></button>
-        <div class="sub" data-for="types" id="type-list"></div>
-        <button class="nav-item" data-panel="attributes" data-access="attributes" type="button"><span class="mi mi-attrs"></span>Default Attributes<span class="chev">▾</span></button>
-        <div class="sub" data-for="attributes" id="attribute-list"></div>
-        <button class="nav-item" data-panel="themes" data-access="themes" type="button"><span class="mi mi-theme"></span>Themes<span class="chev">▾</span></button>
-        <div class="sub" data-for="themes" id="theme-list"></div>
-        <button class="nav-item" data-panel="maptools" data-access="maptools" type="button"><span class="mi mi-map"></span>Map<span class="chev">▾</span></button>
-        <div class="sub" data-for="maptools">
-          <button type="button" data-action="bookmark"><span class="mi mi-bookmark"></span>Bookmarks</button>
-          <button type="button" data-action="clear-highlight"><span class="mi mi-highlight"></span>Clear Highlights</button>
-          <button type="button" data-action="clear-map"><span class="mi mi-clearmap"></span>Clear Map</button>
-          <button type="button" data-action="geocode"><span class="mi mi-geocode"></span>Geocode Address</button>
-          <button type="button" data-action="layers"><span class="mi mi-layers"></span>Layer Control</button>
-          <button type="button" data-action="overlays"><span class="mi mi-layers"></span>Map Overlays</button>
-          <button type="button" data-action="refresh"><span class="mi mi-refresh"></span>Update Map</button>
-        </div>
-        <button class="nav-item" data-panel="alarms" data-access="alarms" type="button"><span class="mi mi-alarm"></span>Alarm Viewer</button>
-        <button class="nav-item" data-panel="notes" data-access="notes" type="button"><span class="mi mi-note"></span>Field Notes</button>
         <button class="nav-item" data-panel="log" data-access="log" type="button"><span class="mi mi-log"></span>Log</button>
         <button class="nav-item" data-panel="preferences" data-access="preferences" type="button"><span class="mi mi-settings"></span>Settings</button>
+        <button class="nav-item" data-panel="backend" type="button" hidden><span class="mi mi-settings"></span>Backend Setting</button>
+        <div class="sub" data-for="backend" id="backend-list">
+          <div class="backend-tab-block">
+            <button type="button" class="nav-item backend-tab" id="settings-types-tab"><span class="mi mi-list-ul"></span>Types</button>
+            <div class="sub" id="settings-types"></div>
+          </div>
+          <div class="backend-tab-block">
+            <button type="button" class="nav-item backend-tab" id="backend-attributes-tab"><span class="mi mi-table"></span>Table Attributes</button>
+            <div class="sub" id="backend-attributes"></div>
+          </div>
+          <div class="backend-tab-block">
+            <button type="button" class="nav-item backend-tab" id="backend-defaults-tab"><span class="mi mi-bars"></span>Default Name</button>
+            <div class="sub" id="backend-defaults"></div>
+          </div>
+          <div class="backend-tab-block">
+            <button type="button" class="nav-item backend-tab" id="backend-dropdowns-tab"><span class="mi mi-list"></span>Dropdowns</button>
+            <div class="sub" id="backend-dropdowns"></div>
+          </div>
+          <div class="backend-tab-block">
+            <button type="button" class="nav-item backend-tab" id="backend-ospi-style-tab"><span class="mi mi-palette"></span>OSPI Style</button>
+            <div class="sub" id="backend-ospi-style"></div>
+          </div>
+          <div class="backend-tab-block">
+            <button type="button" class="nav-item backend-tab" id="backend-custom-style-tab"><span class="mi mi-palette"></span>Custom Style</button>
+            <div class="sub" id="backend-custom-style"></div>
+          </div>
+        </div>
         <button class="nav-item" data-panel="users" data-access="users" type="button" hidden><span class="mi mi-user"></span>Users</button>
       </nav>
       <div class="sidebar-foot">
@@ -198,6 +207,6 @@
       </div>
     </div>
   </div>
-  <script src="/app.js?v=draw94"></script>
+  <script src="/app.js?v=types38"></script>
 </body>
 </html>

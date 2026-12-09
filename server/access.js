@@ -1,16 +1,26 @@
 export const TABS = [
   { id: "network", label: "Network" },
   { id: "reports", label: "Reports" },
-  { id: "preferences", label: "General" },
-  { id: "types", label: "Default Types" },
-  { id: "attributes", label: "Default Attributes" },
-  { id: "themes", label: "Themes" },
-  { id: "maptools", label: "Map" },
-  { id: "alarms", label: "Alarm Viewer" },
-  { id: "notes", label: "Field Notes" },
+  { id: "preferences", label: "Settings" },
   { id: "log", label: "Log" },
   { id: "users", label: "Users" }
 ];
+
+const HIDDEN_TABS = [
+  { id: "types", label: "Types" },
+  { id: "attributes", label: "Table Attributes" },
+  { id: "themes", label: "Themes" },
+  { id: "maptools", label: "Map" },
+  { id: "alarms", label: "Alarm Viewer" },
+  { id: "notes", label: "Field Notes" }
+];
+
+const NETWORK_LINKED = new Set(["maptools", "alarms", "notes", "attributes"]);
+const ADMIN_ONLY = new Set(["types", "themes"]);
+
+function allTabs() {
+  return [...TABS, ...HIDDEN_TABS];
+}
 
 export const ACTIONS = ["view", "create", "edit", "delete", "save"];
 
@@ -37,27 +47,45 @@ function flags(on) {
   return Object.fromEntries(ACTIONS.map((action) => [action, on]));
 }
 
-export function defaultPermissions(role) {
-  const permissions = Object.fromEntries(TABS.map((tab) => [tab.id, flags(false)]));
-  if (role === "admin") {
-    for (const tab of TABS) permissions[tab.id] = flags(true);
-  } else if (role === "medianet_edit") {
-    for (const tab of TABS) permissions[tab.id] = flags(tab.id !== "users");
-  } else if (role === "sales") {
-    permissions.network = { view: true, create: false, edit: false, delete: false, save: false };
-    permissions.reports = { view: true, create: false, edit: false, delete: false, save: false };
+function applyHiddenTabs(permissions, role) {
+  const network = permissions.network || flags(false);
+  for (const tab of HIDDEN_TABS) {
+    if (role === "admin") {
+      permissions[tab.id] = flags(true);
+    } else if (NETWORK_LINKED.has(tab.id)) {
+      permissions[tab.id] = { ...network };
+    } else if (ADMIN_ONLY.has(tab.id)) {
+      permissions[tab.id] = flags(false);
+    }
   }
   return permissions;
 }
 
-export function sanitizePermissions(input) {
-  const permissions = Object.fromEntries(TABS.map((tab) => [tab.id, flags(false)]));
+export function defaultPermissions(role) {
+  const permissions = Object.fromEntries(allTabs().map((tab) => [tab.id, flags(false)]));
+  if (role === "admin") {
+    for (const tab of allTabs()) permissions[tab.id] = flags(true);
+    return permissions;
+  }
+  if (role === "medianet_edit") {
+    for (const tab of TABS) permissions[tab.id] = flags(tab.id !== "users");
+    return applyHiddenTabs(permissions, role);
+  }
+  for (const tab of TABS) {
+    permissions[tab.id] = flags(false);
+    permissions[tab.id].view = tab.id !== "users";
+  }
+  return applyHiddenTabs(permissions, role);
+}
+
+export function sanitizePermissions(input, role) {
+  const permissions = Object.fromEntries(allTabs().map((tab) => [tab.id, flags(false)]));
   for (const tab of TABS) {
     const row = input && input[tab.id];
     if (!row || typeof row !== "object") continue;
     for (const action of ACTIONS) permissions[tab.id][action] = Boolean(row[action]);
   }
-  return permissions;
+  return applyHiddenTabs(permissions, role);
 }
 
 export function allowed(user, tab, action) {

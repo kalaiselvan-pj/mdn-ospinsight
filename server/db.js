@@ -5,6 +5,7 @@ import pg from "pg";
 import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
 import { defaultPermissions } from "./access.js";
+import { seedIspFieldDefs } from "./isp.js";
 
 dotenv.config();
 
@@ -22,6 +23,7 @@ export async function ensureSchema() {
     WHERE x_type = 'sp'
       AND (style->>'fill' IS NULL OR lower(style->>'fill') NOT IN ('#ffff00', '#ffe14d'))
   `);
+  await seedIspFieldDefs(pool);
 }
 
 export async function seedNetwork() {
@@ -73,13 +75,32 @@ export async function seedAdmin() {
   const username = process.env.ADMIN_USER || "Admin";
   const password = process.env.ADMIN_PASSWORD || "";
   if (!password) return;
-  const existing = await pool.query("SELECT id FROM users WHERE username = $1", [username]);
-  if (existing.rowCount) return;
   const passwordHash = await bcrypt.hash(password, 10);
+  const permissions = JSON.stringify(defaultPermissions("admin"));
+  const named = await pool.query("SELECT id FROM users WHERE username = $1", [username]);
+  if (named.rowCount) {
+    await pool.query(
+      `UPDATE users
+       SET password_hash = $2, role = 'admin', active = true, permissions = $3::jsonb
+       WHERE id = $1`,
+      [named.rows[0].id, passwordHash, permissions]
+    );
+    return;
+  }
+  const previous = await pool.query("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1");
+  if (previous.rowCount) {
+    await pool.query(
+      `UPDATE users
+       SET username = $2, display_name = 'Administrator', password_hash = $3, role = 'admin', active = true, permissions = $4::jsonb
+       WHERE id = $1`,
+      [previous.rows[0].id, username, passwordHash, permissions]
+    );
+    return;
+  }
   await pool.query(
     `INSERT INTO users (username, display_name, email, password_hash, role, active, permissions)
      VALUES ($1, 'Administrator', '', $2, 'admin', true, $3::jsonb)`,
-    [username, passwordHash, JSON.stringify(defaultPermissions("admin"))]
+    [username, passwordHash, permissions]
   );
 }
 

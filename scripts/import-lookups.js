@@ -24,8 +24,10 @@ function addDefaults(objectType, key, { blank = "" } = {}) {
   const list = data.defaults[key];
   if (!Array.isArray(list) || !list.length) return;
   if (blank !== null) addBlank(objectType, blank);
+  const seen = new Set();
   for (const item of list) {
-    if (!item.s2 || item.s2 === "New Dropdown Item") continue;
+    if (!item.s2 || item.s2 === "New Dropdown Item" || seen.has(item.s2)) continue;
+    seen.add(item.s2);
     rows.push({ objectType, name: item.s2, value: item.s2, sort: Number(item.n1 ?? item.id ?? 0) });
   }
 }
@@ -53,14 +55,33 @@ function addMaterials(objectType, key, labelFor, blankLabel) {
 
 addDefaults("city", "City");
 addDefaults("state", "State");
+addDefaults("zip", "Zip");
 addDefaults("installcompany", "Install Company");
 addDefaults("stage", "Stage");
 addDefaults("priority", "Priority");
 addDefaults("owner", "Owner");
-addDefaults("units", "Units");
+addDefaults("units", "Medium Units");
 addDefaults("initiator", "Initiator");
 addDefaults("designation", "Term. Point Designation");
+addDefaults("poledesignation", "Pole Designation");
+addDefaults("planpxdesignation", "planpxDesignation");
+addDefaults("planlxdesignation", "planlxDesignation");
 addDefaults("manufacturer", "Manufacturer");
+addDefaults("placement", "Placement");
+addDefaults("designated", "Designated");
+addDefaults("platemarking", "Plate Marking");
+addDefaults("poletype", "Pole Type");
+addDefaults("aerialstrandtype", "Aerial Strand Type");
+addDefaults("category", "Category");
+addDefaults("termtype", "Connector Type");
+addDefaults("directions", "Directions");
+addDefaults("side", "Side");
+addDefaults("status", "Status");
+addDefaults("planpxtype", "planpxType");
+addDefaults("planlxtype", "planlxType");
+addDefaults("floors", "Floors");
+addDefaults("medianetwifi", "MEDIANET WIFI");
+addDefaults("cablesize", "Cable Size");
 
 addMaterials("enclosuretypeid", "spt", (item) => item.xName, "(No Assigned Type)");
 addMaterials("fibermngrtypeid", "tpt", termLabel, "(No Assigned Type)");

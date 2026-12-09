@@ -53,6 +53,12 @@ function applyAccess() {
   });
   const usersButton = document.querySelector('[data-panel="users"]');
   if (usersButton) usersButton.hidden = !isAdmin();
+  const backendButton = document.querySelector('[data-panel="backend"]');
+  if (backendButton) backendButton.hidden = !isAdmin();
+  if (!isAdmin()) {
+    backendButton?.classList.remove("open");
+    $("backend-list")?.classList.remove("open");
+  }
   const settings = document.querySelector('[data-panel="settings"]');
   const children = document.querySelectorAll('.sub[data-for="settings"] [data-access]');
   if (settings) settings.hidden = ![...children].some((element) => !element.hidden);
@@ -121,25 +127,15 @@ async function boot() {
   state.network = data.networks[0];
   state.fieldDefs = data.fieldDefs;
   state.catalog = data.catalog;
-  state.lookups = {};
-  for (const item of data.catalog) {
-    if (item.category !== "osp_lookup") continue;
-    const value = item.properties && item.properties.value != null ? String(item.properties.value) : "";
-    if (!state.lookups[item.object_type]) state.lookups[item.object_type] = [];
-    state.lookups[item.object_type].push({
-      value,
-      label: item.name,
-      sort: Number(item.properties && item.properties.sort != null ? item.properties.sort : 0)
-    });
-  }
-  for (const list of Object.values(state.lookups)) {
-    list.sort((a, b) => a.sort - b.sort || String(a.label).localeCompare(String(b.label)));
-  }
+  applyCatalogLookups(data.catalog);
   state.styles = data.defaultStyles;
   state.counts = data.counts || [];
   state.bookmarks = data.bookmarks.filter((item) => item.network_id === state.network.id);
   state.settings = data.settings || {};
-  for (const key of Object.keys(data.typeLabels)) state.visible[key] = true;
+  for (const key of Object.keys(data.typeLabels)) {
+    if (["room", "floor", "rack", "eqp"].includes(key)) continue;
+    state.visible[key] = true;
+  }
   $("user-label").textContent = data.user.displayName || data.user.username;
   $("network-badge").textContent = state.network.name;
   $("login-screen").hidden = true;
@@ -156,6 +152,46 @@ async function boot() {
   }
   if (!window.google?.maps) await loadGoogle(data.googleMapsKey);
   initMap();
+}
+
+function applyCatalogLookups(catalog) {
+  state.lookups = {};
+  const add = (key, value, label, sort) => {
+    if (!key) return;
+    if (!state.lookups[key]) state.lookups[key] = [];
+    state.lookups[key].push({
+      value: String(value ?? ""),
+      label: String(label ?? ""),
+      sort: Number(sort || 0)
+    });
+  };
+  for (const item of catalog || []) {
+    if (item.category === "osp_lookup") {
+      const value = item.properties && item.properties.value != null ? String(item.properties.value) : "";
+      add(item.object_type, value, item.name, item.properties && item.properties.sort);
+      continue;
+    }
+    if (item.category !== "material_type") continue;
+    const spec = MATERIAL_TYPES.find((row) => row.label === item.object_type);
+    if (!spec) continue;
+    const value = item.properties?.xId ?? item.properties?.[spec.idField] ?? item.id;
+    const list = state.lookups[spec.idField] || [];
+    const next = { value: String(value), label: materialTypeLookupLabel(spec, item), sort: Number(value) || 0 };
+    const index = list.findIndex((row) => row.value === next.value);
+    if (index < 0) list.push(next);
+    state.lookups[spec.idField] = list;
+  }
+  for (const list of Object.values(state.lookups)) {
+    list.sort((a, b) => a.sort - b.sort || String(a.label).localeCompare(String(b.label)));
+  }
+}
+
+async function refreshBackendSettings() {
+  const data = await api("/api/bootstrap");
+  state.fieldDefs = data.fieldDefs || state.fieldDefs;
+  state.catalog = data.catalog || state.catalog;
+  applyCatalogLookups(data.catalog || []);
+  if (data.defaultStyles) state.styles = data.defaultStyles;
 }
 
 function loadGoogle(key) {
@@ -208,16 +244,172 @@ const DEFAULT_TYPE_CURRENT = {
   "Term Point Type": "24C - Gelink - none"
 };
 
-const ATTRIBUTE_MENU = [
-  "Access Point", "Aerial Strand", "Building", "Cable", "Customer", "Document", "Duct Bank",
-  "Equipment", "Plan Line", "Plan Point", "Pole", "Slack", "Cable Span", "Splice Point", "Rack", "Room", "Term Point"
+const MATERIAL_TYPE_AUDIT = ["updatetime", "updateuser", "createtime", "createuser", "tasklistid"];
+const MATERIAL_TYPE_NUMBERS = new Set([
+  "floors", "basements", "diverse_entries", "ispviewtypeid", "voltage", "current_amps", "heat",
+  "weight", "height", "power", "capacity", "power_draw", "splitter", "strands", "scalefactor",
+  "cols", "rws", "pos", "paneltemplateid", "width", "depth"
+]);
+const MATERIAL_TYPES = [
+  { key: "apt", label: "Access Point Type", idField: "access_pointtypeid", fields: ["access_pointtypeid", "name", "comments", "typesize", "typ"], selects: { typ: ["144 Cabinet", "288 cabinet", "3M Enclosure", "48C ODF", "4M Enclosure", "96 Cabinet", "aerial", "ceiling box", "handhole", "manhole", "pole box", "unk", "vault"] } },
+  { key: "plnt", label: "Aerial Strand Type", idField: "pole_linetypeid", fields: ["pole_linetypeid", "name", "comments", "typ"], selects: { typ: ["New Dropdown Item"] } },
+  { key: "bdgt", label: "Building Type", idField: "buildingtypeid", fields: ["buildingtypeid", "name", "comments", "floors", "basements", "diverse_entries", "typ", "ispviewtypeid"], selects: { typ: ["Residential", "Office", "Hotel", "Flats", "on-net", "off-net", "unk"] } },
+  { key: "dbt", label: "Duct Bank Type", idField: "ductbanktypeid", fields: ["ductbanktypeid", "name"] },
+  { key: "eqpt", label: "Equipment Type", idField: "equipmenttypeid", fields: ["equipmenttypeid", "product_description", "manufacturer", "part_number", "product_number", "voltage", "current_amps", "heat", "weight", "height", "type_designation", "power", "capacity"], selects: { manufacturer: "manufacturer" } },
+  { key: "devicetype", label: "PON Splitter Type", idField: "devicetypeid", fields: ["devicetypeid", "description", "manufacturer", "model_number", "power_draw", "splitter", "power_draw_units", "capacity"], selects: { manufacturer: "manufacturer" } },
+  { key: "patcht", label: "Patch Type", idField: "patchtypeid", fields: ["patchtypeid", "description", "manufacturer", "modelnumber"], selects: { manufacturer: "manufacturer" } },
+  { key: "planlinetype", label: "Plan Line Type", idField: "planlinetypeid", fields: ["planlinetypeid", "name", "comments", "xtype", "designation"], selects: { xtype: "planlxtype", designation: "planlxdesignation" } },
+  { key: "planpointtype", label: "Plan Point Type", idField: "planpointtypeid", fields: ["planpointtypeid", "name", "comments", "xtype", "designation"], selects: { xtype: "planpxtype", designation: "planpxdesignation" } },
+  { key: "poletype", label: "Pole Type", idField: "poletypeid", fields: ["poletypeid", "name", "comments", "height", "height_units", "class", "anchor", "typ"], selects: { typ: "poletype", height_units: "units" } },
+  { key: "rackt", label: "Rack Type", idField: "racktypeid", fields: ["racktypeid", "name", "description", "manufacturer", "modelnumber", "rack_unit", "height", "width", "depth", "dimension_units", "hole_spacing", "rack_weight", "weight_capacity"], selects: { manufacturer: "manufacturer" } },
+  { key: "spant", label: "Span Type", idField: "spantypeid", fields: ["spantypeid", "name", "manufacturer", "model", "typ", "strands", "dielectric", "medium", "comments", "scalefactor", "colorcode"], selects: { manufacturer: "manufacturer", typ: ["Commscope", "Gemini", "Sun telecom", "unk"], dielectric: ["unk"], medium: ["unk"] } },
+  { key: "spt", label: "Splice Point Type", idField: "enclosuretypeid", fields: ["enclosuretypeid", "name", "manufacturer", "casepn", "otherpn", "capacity", "numberports", "comments"], selects: { manufacturer: "manufacturer" } },
+  { key: "tpt", label: "Term Point Type", idField: "fibermngrtypeid", fields: ["fibermngrtypeid", "name", "manufacturer", "model", "capacity", "cols", "rws", "pos", "paneltemplateid", "comments"], selects: { manufacturer: "manufacturer" } }
 ];
+
+const ATTRIBUTE_MENU = [
+  "Access Point", "Access Point Type", "Aerial Strand", "Aerial Strand Type", "Building", "Building Type",
+  "Cable", "Cable Reel", "Cable Span", "Customer", "Document", "Duct Bank", "Duct Bank Type",
+  "Equipment", "Equipment Type", "Floor", "Innerduct", "Line Field Note", "Link", "Microduct",
+  "PON Splitter", "PON Splitter Type", "Patch", "Patch Type", "Plan Line", "Plan Line Type",
+  "Plan Point", "Plan Point Type", "Point Field Note", "Pole", "Pole Attachment", "Pole Type",
+  "Polygon Field Note", "Port", "Rack", "Rack Type", "Region", "Ring", "Room", "Route", "Slack",
+  "Span Length", "Span Type", "Splice Point", "Splice Point Type", "Strand", "Superduct", "Task",
+  "Term Point", "Term Point Type", "Work Order"
+];
+
+const TABLE_ATTRIBUTE_TYPES = {
+  "Access Point": "ap",
+  "Access Point Type": "apt",
+  "Aerial Strand": "pln",
+  "Aerial Strand Type": "plnt",
+  Building: "bdg",
+  "Building Type": "bdgt",
+  Cable: "cab",
+  "Cable Reel": "reel",
+  Customer: "customer",
+  Document: "doc",
+  "Duct Bank": "db",
+  "Duct Bank Type": "dbt",
+  Equipment: "eqp",
+  "Equipment Type": "eqpt",
+  Floor: "floor",
+  Innerduct: "id",
+  "Line Field Note": "linefn",
+  Link: "link",
+  Microduct: "microduct",
+  "PON Splitter": "dev",
+  "PON Splitter Type": "devicetype",
+  Patch: "patch",
+  "Patch Type": "patcht",
+  "Plan Line": "planl",
+  "Plan Line Type": "planlinetype",
+  "Plan Point": "planp",
+  "Plan Point Type": "planpointtype",
+  "Point Field Note": "pointfn",
+  Pole: "pole",
+  "Pole Attachment": "pole_attachment",
+  "Pole Type": "poletype",
+  "Polygon Field Note": "polygonfn",
+  Port: "port",
+  Rack: "rack",
+  "Rack Type": "rackt",
+  Region: "reg",
+  Ring: "ring",
+  Room: "room",
+  Route: "rt",
+  Slack: "sla",
+  "Cable Span": "span",
+  "Span Length": "spanlength",
+  "Span Type": "spant",
+  "Splice Point": "sp",
+  "Splice Point Type": "spt",
+  Strand: "str",
+  Superduct: "sd",
+  Task: "task",
+  "Term Point": "tp",
+  "Term Point Type": "tpt",
+  "Work Order": "wo"
+};
 
 const THEME_MENU = [
   ["ap", "Access Point"], ["pln", "Aerial Strand"], ["bdg", "Building"], ["cab", "Cable Span"],
   ["doc", "Document"], ["db", "Ductbank"], ["planl", "Plan line"], ["planp", "Plan point"],
   ["pole", "Pole"], ["sla", "Slack"], ["sp", "Splice Point"], ["tp", "Term Point"]
 ];
+
+const OSPI_PALETTE = [
+  ["#fff", "#c0c0c0", "#808080", "#000", "#ff0000", "#ffff00", "#00ff00", "#00ffff"],
+  ["#0000ff", "#ff00ff", "#800000", "#808000", "#008000", "#008080", "#000080", "#6f0091"],
+  ["#f4cccc", "#fce5cd", "#fff2cc", "#d9ead3", "#d0e0e3", "#cfe2f3", "#d9d2e9", "#ead1dc"],
+  ["#ea9999", "#f9cb9c", "#ffe599", "#b6d7a8", "#a2c4c9", "#9fc5e8", "#b4a7d6", "#d5a6bd"],
+  ["#e06666", "#f6b26b", "#ffd966", "#93c47d", "#76a5af", "#6fa8dc", "#8e7cc3", "#c27ba0"],
+  ["#c00", "#e69138", "#f1c232", "#6aa84f", "#45818e", "#3d85c6", "#674ea7", "#a64d79"],
+  ["#900", "#b45f06", "#bf9000", "#38761d", "#134f5c", "#0b5394", "#351c75", "#741b47"],
+  ["#600", "#783f04", "#7f6000", "#274e13", "#0c343d", "#073763", "#20124d", "#4c1130"]
+];
+
+const OSPI_STYLE_MENU = [
+  ["ap", "Access Point", "P"],
+  ["bdg", "Building", "P"],
+  ["cab", "Cable", "L"],
+  ["db", "Duct Bank", "L"],
+  ["linefn", "Line Field Note", "L"],
+  ["planl", "Plan Line", "L"],
+  ["pln", "Aerial Strand", "L"],
+  ["pointfn", "Point Field Note", "P"],
+  ["polygonfn", "Polygon Field Note", "P"],
+  ["sla", "Slack", "P"],
+  ["sp", "Splice Point", "P"],
+  ["tp", "Termination Point", "P"]
+];
+
+const OSPI_PATTERN_OPTIONS = [
+  ["[0]", ""],
+  ["[]", " _______________"],
+  ["[1,5]", " ................................"],
+  ["[2,5]", " __ __ __ __ __ __ __"],
+  ["[5,5]", " ___ ___ ___ ___ ___"],
+  ["[10,5]", " ____ ____ ____ ____"],
+  ["[20,10]", " _____ _____ _____"],
+  ["[30,15]", " ______  ______  ______"],
+  ["[10,10]", " ____  ____  ____  ____"],
+  ["[2,10]", " __  __  __  __  __  __  __"],
+  ["[5,10]", "___   ___   ___   ___   ___"],
+  ["[15,15]", " ____   ____   ____   ____"],
+  ["[20,20]", " _____   _____   _____   "],
+  ["[15,10,1,10]", " __ . __ . __ . __ . __"],
+  ["[20,10,1,10]", " ___ . ___ . ___ . ___"],
+  ["[20,10,5,10]", " ____ __ ____ __ ____"],
+  ["[30,15,10,15]", " _____  __  _____  __"],
+  ["[30,10,10,10,10,10]", "_____ __ __ _____ __ __ "]
+];
+
+const OSPI_STYLE_DEFAULTS = {
+  ap: ["P", "#c0c0c0", "#000000", "2", ""],
+  bdg: ["P", "#f0f0f0", "#800080", "2", ""],
+  cab: ["L", "#008000", "2", ""],
+  db: ["L", "#F0F0F0", "4", ""],
+  linefn: ["L", "#000000", "2", ""],
+  planl: ["L", "#F0F0F0", "2", ""],
+  pln: ["L", "#000000", "2", ""],
+  pointfn: ["P", "#008000", "#000000", "2", ""],
+  polygonfn: ["P", "#008000", "#000000", "2", ""],
+  sla: ["P", "#008000", "#000000", "2", ""],
+  sp: ["P", "#ffff00", "#000000", "2", ""],
+  tp: ["P", "#0000FF", "#000000", "2", ""]
+};
+const OSPI_MI_STYLE_DEFAULTS = {
+  ap: ["P", "#FF0000ff", "#FF0000", "2", ""],
+  bdg: ["P", "#E0E0E0ff", "#800080", "2", ""],
+  cab: ["L", "#0B5394", "2", ""],
+  db: ["L", "#00FFFF", "4", ""],
+  planl: ["L", "#FF0000", "2", ""],
+  pln: ["L", "#000000", "1", ""],
+  sla: ["P", "#F1C232ff", "#000000", "1", ""],
+  sp: ["P", "#FFFF00ff", "#000000", "1", ""],
+  tp: ["P", "#0000FFff", "#000000", "1", "1,5"]
+};
 
 const LAYER_TITLES = {
   ap: "Access Point", pln: "Aerial Strand", bdg: "Building", cab: "Cable Span", doc: "Document",
@@ -257,18 +449,28 @@ function attributeEditors() {
 }
 
 function renderSidebar() {
-  const chosen = (state.settings.defaultTypes) || {};
-  $("type-list").innerHTML = Object.keys(DEFAULT_TYPE_OPTIONS).map((type) => {
-    const current = chosen[type] || DEFAULT_TYPE_CURRENT[type] || "";
-    return `<button type="button" data-open-types="${escapeHtml(type)}">${navIcon(iconForLabel(type))}${escapeHtml(type)}${current ? ` <span class="muted">${escapeHtml(current)}</span>` : ""}</button>`;
-  }).join("");
-  $("attribute-list").innerHTML = ATTRIBUTE_MENU.map((name) => `<button type="button" data-attributes="${escapeHtml(name)}">${navIcon(iconForLabel(name))}${escapeHtml(name)}</button>`).join("");
-  const themes = state.settings.themes || {};
-  $("theme-list").innerHTML = THEME_MENU.map(([key, name]) => {
-    const active = themes[key] && themes[key].name ? themes[key].name : "no selected theme";
-    return `<button type="button" data-theme="${key}">${navIcon(key)}${escapeHtml(name)} <span class="muted">${escapeHtml(active)}</span></button>`;
-  }).join("");
   $("network-list").innerHTML = state.networks.map((network) => `<button type="button" data-network="${network.id}">${navIcon("network")}${escapeHtml(network.name)} <span class="muted">${escapeHtml(network.designation || "")}</span></button>`).join("");
+  const types = $("settings-types");
+  if (types) {
+    types.innerHTML = MATERIAL_TYPES.map((item) => `<button type="button" data-type-key="${item.key}">${navIcon(iconForLabel(item.label))}${escapeHtml(item.label)}</button>`).join("");
+  }
+  const attributes = $("backend-attributes");
+  if (attributes) {
+    attributes.innerHTML = ATTRIBUTE_MENU.map((name) => `<button type="button" data-attr-name="${escapeHtml(name)}">${navIcon(iconForLabel(name))}${escapeHtml(name)}</button>`).join("");
+  }
+  const defaults = $("backend-defaults");
+  if (defaults) defaults.innerHTML = "";
+  const dropdowns = $("backend-dropdowns");
+  if (dropdowns) dropdowns.innerHTML = "";
+  const themeButtons = THEME_MENU.map(([key, name]) => `<button type="button" data-theme-key="${escapeHtml(key)}">${navIcon(key)}${escapeHtml(name)}</button>`).join("");
+  const ospiStyle = $("backend-ospi-style");
+  if (ospiStyle) {
+    ospiStyle.innerHTML = OSPI_STYLE_MENU.map(([key, name]) =>
+      `<button type="button" data-ospi-style="${escapeHtml(key)}">${navIcon(iconForLabel(name) || key)}${escapeHtml(name)}</button>`
+    ).join("");
+  }
+  const customStyle = $("backend-custom-style");
+  if (customStyle) customStyle.innerHTML = themeButtons.replace(/data-theme-key=/g, "data-custom-style=");
   renderLegend();
 }
 
@@ -304,7 +506,7 @@ function label(xType) {
   return ({
     bdg: "Building", cab: "Cable", ap: "Access Point", sp: "Splice Point", tp: "Termination Point",
     planl: "Plan Line", planp: "Plan Point", pole: "Pole", sla: "Slack Loop", db: "Duct Bank", pln: "Aerial Strand",
-    doc: "Document"
+    doc: "Document", room: "Room", floor: "Floor", rack: "Rack", eqp: "Equipment"
   })[xType] || xType;
 }
 
@@ -1770,6 +1972,13 @@ function cableCoreColor(comments) {
   return keys.length === 1 ? CABLE_CORE_COLOR[keys[0]] : "";
 }
 
+function designatedCableColor(designated, comments) {
+  const value = String(designated || "").trim();
+  if (/^drop cable$/i.test(value)) return "#32FEFE";
+  if (/^backbone$/i.test(value)) return cableCoreColor(comments) || CABLE_CORE_COLOR["12C"];
+  return "";
+}
+
 function themedStyle(feature) {
   const theme = state.settings.themes && state.settings.themes[feature.xType];
   const fallback = state.styles[feature.xType] || { stroke: "#2020FF", fill: "#2020FF", weight: 2 };
@@ -1800,13 +2009,17 @@ function themedStyle(feature) {
     style.stroke = stored.stroke || "#000000";
     style.weight = 1;
   }
-  if (feature.xType === "cab" && feature.comments != null) {
-    const core = cableCoreColor(feature.comments);
-    if (core) style.stroke = core;
-    else {
-      const current = String(style.stroke || "").toUpperCase();
-      const coreStroke = Object.values(CABLE_CORE_COLOR).some((item) => item.toUpperCase() === current);
-      if (coreStroke && current !== "#008000") style.stroke = "#008000";
+  if (feature.xType === "cab") {
+    const designatedStroke = designatedCableColor(feature.designated, feature.comments);
+    if (designatedStroke) style.stroke = designatedStroke;
+    else if (feature.comments != null) {
+      const core = cableCoreColor(feature.comments);
+      if (core) style.stroke = core;
+      else {
+        const current = String(style.stroke || "").toUpperCase();
+        const coreStroke = Object.values(CABLE_CORE_COLOR).some((item) => item.toUpperCase() === current);
+        if (coreStroke && current !== "#008000") style.stroke = "#008000";
+      }
     }
   }
   return style;
@@ -1942,7 +2155,11 @@ function menuIcon(xType) {
     pole: "pole",
     planl: "planl",
     planp: "planp",
-    doc: "doc"
+    doc: "doc",
+    room: "room",
+    floor: "floor",
+    rack: "rack",
+    eqp: "eqp"
   }[xType] || "doc";
   return `<span class="mi-obj"><img src="/icons/${file}.png" alt="" width="16" height="16"></span>`;
 }
@@ -2129,6 +2346,15 @@ function objectSubmenu(feature, stack, latLng, bind) {
     ]);
   }
   if (feature.xType === "cab") return cableObjectMenu(feature, latLng, bind);
+  if (["room", "floor", "rack", "eqp"].includes(feature.xType)) {
+    return menuGroup([
+      { label: "Attributes", act: bind(() => openFeature(feature.id, true, stack, "attributes")) },
+      { label: "Relations", act: bind(() => openFeature(feature.id, false, stack, "related")) },
+      { label: "Files", act: bind(() => openFiles(feature.id)) },
+      "sep",
+      { label: "Delete", act: bind(() => removeFeature(feature.id)) }
+    ].filter((item) => menuAllowed(item)).filter(collapseMenu));
+  }
   const typeName = feature.typeLabel || label(feature.xType);
   const rows = [
     { label: "Show on Map", act: bind(() => showOnMap(feature.id)) },
@@ -2255,6 +2481,13 @@ function currentCableSize(detail) {
   return named ? `${named[1]}C` : "";
 }
 
+function ospRoomStamp(value) {
+  const text = String(value || "").trim();
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return attrStamp(value);
+  return `${match[3]}-${match[2]}-${match[1]} ${match[4]}:${match[5]}:${match[6] || "00"}`;
+}
+
 function attrStamp(value) {
   const text = String(value || "").trim();
   if (!text) return "";
@@ -2357,7 +2590,7 @@ function spanEditorHtml(detail) {
       ${row("spanid", `<input data-field="spanid" value="${escapeHtml(span.spanid || detail.spanId || "")}" readonly>`)}
       ${row("locateid", field("locateid", detail.locateId || span.locateid || ""))}
       ${row("spantypeid", `<select data-field="spantype"${off}>${optionHtml(spanTypes, span.spantypeid, (item) => spanTypeLabel(item.name))}</select>`)}
-      ${row("length", `<input data-field="length" type="number" value="${escapeHtml(span.length ?? "")}" readonly>`)}
+      ${row("length", `<input data-field="length" type="number" value="${escapeHtml(span.length ?? "")}"${off}>`)}
       ${row("units", `<select data-field="units"${off}>${optionHtml(withCurrentOption([{ value: "ft", name: "ft" }, { value: "m", name: "m" }], span.units || detail.units), span.units || detail.units)}</select>`)}
       ${row("owner", `<select data-field="owner"${off}>${optionHtml(leadBlank(withCurrentOption(lookups.owner, span.owner)), span.owner)}</select>`)}
       ${row("medium", `<input data-field="medium" value="${escapeHtml(span.medium ?? "")}" readonly>`)}
@@ -2491,20 +2724,23 @@ function wireSpanEditor(detail) {
         user1: size.value !== size.dataset.original ? size.value : storedSize,
         spantypeid: find("spantype").value,
         locateid: find("locateid").value,
+        length: find("length").value,
         units: find("units").value,
         owner: find("owner").value,
         designated: find("designated").value,
         workorderid: find("workorder").value,
-        installcompany: find("company").value,
+        installcompany: find("company").value === "New Dropdown Item" ? "" : find("company").value,
         stage: find("stage").value,
         installdate: find("installdate").value,
         comments,
         installcomments: find("installcomments").value
       });
       kept = true;
-      const color = cableCoreColor(comments);
+      const designated = find("designated").value;
+      if (cable) cable.designated = designated;
       const previousIsCore = Object.values(CABLE_CORE_COLOR).some((item) => item.toUpperCase() === String(originalStroke).toUpperCase());
-      showCableColor(comments, color || (previousIsCore ? "#008000" : originalStroke));
+      const color = designatedCableColor(designated, comments) || cableCoreColor(comments) || (previousIsCore ? "#008000" : originalStroke);
+      showCableColor(comments, color);
       note("");
       toast("Save Successful");
       closeWindow(win);
@@ -2605,15 +2841,26 @@ async function openCableDetail(id, tab) {
 }
 
 function attributeRows(fields, editing) {
-  return fields.map((field) => `<div class="attr-row"><label>${escapeHtml(field.caption)}</label>${editing ? fieldEditor(field) : `<input value="${escapeHtml(shownValue(field))}" readonly>`}</div>`).join("");
+  return fields.map((field) => {
+    const control = editing || (["room", "sp"].includes(field.xType) && field.name === "locationxobject")
+      ? fieldEditor(field)
+      : `<input value="${escapeHtml(shownValue(field))}" readonly>`;
+    return `<div class="attr-row"><label>${escapeHtml(field.caption)}</label>${control}</div>`;
+  }).join("");
 }
 
 function splitAttributeFields(feature, fields) {
   if (feature.xType === "tp") return { head: fields, rest: [] };
+  if (feature.xType === "room") return { head: fields, rest: [] };
+  if (feature.xType === "floor") return { head: fields, rest: [] };
+  if (["rack", "eqp"].includes(feature.xType)) {
+    const extra = (field) => /^ea\d+$/i.test(field.name) || /^(createtime|createuser|updatetime|updateuser)$/i.test(field.name);
+    return { head: fields.filter((field) => !extra(field)), rest: fields.filter(extra) };
+  }
   const preferred = feature.xType === "bdg" ? ["clli", "traffic"] : [];
   const head = preferred.map((name) => fields.find((field) => field.name === name)).filter(Boolean);
   if (head.length) return { head, rest: fields.filter((field) => !head.includes(field)) };
-  const open = fields.filter((field) => !isLockedField(field.name)).slice(0, 2);
+  const open = fields.filter((field) => !isLockedField(field.name, feature.xType)).slice(0, 2);
   return { head: open, rest: fields.filter((field) => !open.includes(field)) };
 }
 
@@ -2684,6 +2931,13 @@ async function openFeature(id, editing, stack = [], tab = "attributes") {
           return;
         }
       }
+      const designation = String(properties.designation || "").trim();
+      if (Object.prototype.hasOwnProperty.call(TP_DESIGNATION_COLOR, designation)) {
+        style.fill = TP_DESIGNATION_COLOR[designation];
+      } else if (!designation) {
+        style.fill = "#0000FF";
+      }
+      if (properties.installcompany === "New Dropdown Item") properties.installcompany = "";
     }
     try {
       const saved = await api(`/api/features/${id}`, {
@@ -2701,6 +2955,38 @@ async function openFeature(id, editing, stack = [], tab = "attributes") {
       toast(error.message || "The attributes were not saved.");
     }
   };
+  if (feature.xType === "eqp" && editorForm) {
+    const roomSelect = editorForm.querySelector('[name="roomid"]');
+    const rackSelect = editorForm.querySelector('[name="rackid"]');
+    const filterRacks = () => {
+      if (!rackSelect) return;
+      const roomid = roomSelect?.value || "";
+      [...rackSelect.options].forEach((option) => {
+        if (!option.value) {
+          option.hidden = false;
+          return;
+        }
+        const optionRoom = option.dataset.roomid || "";
+        option.hidden = roomid ? optionRoom !== roomid : Boolean(optionRoom);
+      });
+      if (rackSelect.selectedOptions[0]?.hidden) rackSelect.value = "";
+    };
+    if (roomSelect) roomSelect.onchange = filterRacks;
+    filterRacks();
+    const typeSelect = editorForm.querySelector('[name="equipmenttypeid"]');
+    if (typeSelect) {
+      let previous = typeSelect.value;
+      typeSelect.onchange = async () => {
+        if (typeSelect.value === previous) return;
+        const warning = typeSelect.value
+          ? "Changing the Equipment Type will reset the Internal Ports and Connectivity. Would you like to proceed?"
+          : "Removing the Equipment Type will delete all Internal Ports and Connectivity. Would you like to proceed?";
+        const proceed = await askSave(warning);
+        if (!proceed) typeSelect.value = previous;
+        else previous = typeSelect.value;
+      };
+    }
+  }
   if (feature.xType === "tp" && editorForm) {
     const typeSelect = editorForm.querySelector('[name="fibermngrtypeid"]');
     if (typeSelect) {
@@ -2724,7 +3010,15 @@ function roleLabel(role) {
     cableid: "Cable",
     poleid: "Pole",
     location: "Location",
-    nearby: "At this location"
+    nearby: "At this location",
+    roomid: "Room",
+    rackid: "Rack",
+    floorid: "Floor",
+    equipmentid: "Equipment",
+    room: "Room",
+    floor: "Floor",
+    rack: "Rack",
+    eqp: "Equipment"
   })[role] || role || "Linked";
 }
 
@@ -2732,8 +3026,14 @@ const LOOKUP_FIELDS = {
   owner: "owner",
   city: "city",
   state: "state",
+  zip: "zip",
   installcompany: "installcompany",
   units: "units",
+  heightunits: "units",
+  lengthunits: "units",
+  startdepthunits: "units",
+  enddepthunits: "units",
+  dimensionunits: "units",
   stage: "stage",
   priority: "priority",
   designation: "designation",
@@ -2744,7 +3044,29 @@ const LOOKUP_FIELDS = {
   accesspointtypeid: "access_pointtypeid",
   spantypeid: "spantypeid",
   devicetypeid: "devicetypeid",
-  workorderid: "workorderid"
+  workorderid: "workorderid",
+  racktypeid: "racktypeid",
+  equipmenttypeid: "equipmenttypeid",
+  orientation: "orientation",
+  placement: "placement",
+  designated: "designated",
+  platemarking: "platemarking",
+  initiator: "initiator",
+  floors: "floors",
+  medianetwifi: "medianetwifi",
+  startdir: "directions",
+  enddir: "directions",
+  side: "side",
+  portstatus: "status",
+  termtype: "termtype",
+  category: "category",
+  cablesize: "cablesize",
+  ductbanktypeid: "ductbanktypeid",
+  patchtypeid: "patchtypeid",
+  poletypeid: "poletypeid",
+  polelinetypeid: "pole_linetypeid",
+  planlinetypeid: "planlinetypeid",
+  planpointtypeid: "planpointtypeid"
 };
 
 const FIELD_CAPTIONS = {
@@ -2799,8 +3121,51 @@ const FIELD_CAPTIONS = {
   fibermngrid: "Fibermngr Id",
   fibermngrtypeid: "Termination Point Type",
   rack_unit: "rackunit",
-  pos: "pos",
+  pos: "Pos",
   workorderid: "Work Order",
+  roomid: "Room Id",
+  floorid: "Floor Id",
+  rackid: "Rack Id",
+  equipmentid: "Equipment Id",
+  entry_info: "Entry Info",
+  phone: "Phone",
+  floor: "Floor",
+  description: "Description",
+  modelnumber: "Model Number",
+  rack_weight: "Rack Weight",
+  dimension_units: "Dimensional Units",
+  height: "Height",
+  width: "Width",
+  depth: "Depth",
+  weight_capacity: "Weight Capacity",
+  hole_spacing: "Hole Spacing",
+  lineupid: "lineup id",
+  racktypeid: "Rack Type",
+  equipmenttypeid: "Equpment Type",
+  product_description: "Product Description",
+  product_number: "Product Number",
+  part_number: "Part Number",
+  voltage: "Voltage",
+  current_amps: "Current Amps",
+  heat: "Heat",
+  weight: "Weight",
+  type_designation: "Type Designation",
+  suffix: "Suffix",
+  asset_number: "Asset Number",
+  serial_number: "Serial Number",
+  orientation: "Orientation",
+  slot: "Slot",
+  maintspan: "Maintspan",
+  ip_address: "IP Address",
+  cifa_number: "CIFA Number",
+  purchase_date: "Purchase Date",
+  warranty: "Warranty",
+  warranty_expiration_date: "Warranty Expiration",
+  service_contract: "Service Contract",
+  snmp_managed: "SNMP Managed",
+  operational_gain: "Operational Gain",
+  power: "Power",
+  cost: "Cost",
   manufacturer: "Manufacturer",
   createtime: "Create Time",
   createuser: "Create User",
@@ -2827,8 +3192,14 @@ function choiceList(name) {
   return list && list.length ? list : null;
 }
 
-function isLockedField(name) {
-  return ["enclosureid", "buildingid", "fibermngrid", "access_pointid", "cableid", "spanid", "gpslatitude", "gpslongitude", "updatetime", "updateuser", "createtime", "createuser"].includes(String(name || "").toLowerCase());
+function isLockedField(name, xType) {
+  const key = String(name || "").toLowerCase();
+  if (["enclosureid", "buildingid", "fibermngrid", "access_pointid", "cableid", "spanid", "gpslatitude", "gpslongitude", "updatetime", "updateuser", "createtime", "createuser", "poleid"].includes(key)) return true;
+  if (xType === "room" && ["roomid", "pos", "locationxobject", "x_id", "x_table"].includes(key)) return true;
+  if (xType === "floor" && ["floorid", "pos", "locationxobject", "x_id", "x_table"].includes(key)) return true;
+  if (xType === "rack" && ["rackid", "pos", "locationxobject", "x_id", "x_table"].includes(key)) return true;
+  if (xType === "eqp" && ["equipmentid", "x_id", "x_table"].includes(key)) return true;
+  return false;
 }
 
 function dateInputValue(value) {
@@ -2845,28 +3216,154 @@ function isInstallDate(name) {
   return key === "installdate" || key.endsWith("installdate");
 }
 
+const TYPE_ID_FIELDS = {
+  buildingtypeid: "Building Type",
+  access_pointtypeid: "Access Point Type",
+  enclosuretypeid: "Splice Point Type",
+  fibermngrtypeid: "Term Point Type",
+  spantypeid: "Span Type",
+  devicetypeid: "PON Splitter Type",
+  racktypeid: "Rack Type",
+  equipmenttypeid: "Equipment Type",
+  ductbanktypeid: "Duct Bank Type",
+  patchtypeid: "Patch Type",
+  poletypeid: "Pole Type",
+  pole_linetypeid: "Aerial Strand Type",
+  planlinetypeid: "Plan Line Type",
+  planpointtypeid: "Plan Point Type"
+};
+
+function materialTypeChoices(objectType) {
+  const options = [{ value: "", label: "(No Assigned Type)" }];
+  const seen = new Set([""]);
+  const spec = MATERIAL_TYPES.find((row) => row.label === objectType);
+  for (const item of state.catalog || []) {
+    if (item.object_type !== objectType) continue;
+    if (item.category && item.category !== "material_type" && item.category !== "osp_lookup" && item.category !== "default_type") continue;
+    const value = String(item.properties?.xId ?? (spec && item.properties?.[spec.idField]) ?? item.properties?.value ?? item.id);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    options.push({ value, label: item.name });
+  }
+  for (const name of DEFAULT_TYPE_OPTIONS[objectType] || []) {
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    options.push({ value: name, label: name });
+  }
+  return options;
+}
+
+function materialTypeLookupLabel(spec, item) {
+  const name = String(item?.name || "");
+  const capacity = item?.properties?.capacity;
+  if (spec?.key === "tpt" && capacity != null && capacity !== "") {
+    return `(${capacity} port${Number(capacity) === 1 ? "" : "s"}) ${name}`;
+  }
+  return name;
+}
+
+function typeIdChoices(field) {
+  const objectType = TYPE_ID_FIELDS[field.name];
+  if (!objectType) return null;
+  const spec = MATERIAL_TYPES.find((row) => row.label === objectType);
+  const options = [{ value: "", label: "(No Assigned Type)" }];
+  const seen = new Set([""]);
+  for (const item of state.catalog || []) {
+    if (item.object_type !== objectType || item.category !== "material_type") continue;
+    const value = String(item.properties?.xId ?? (spec && item.properties?.[spec.idField]) ?? item.id);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    options.push({ value, label: materialTypeLookupLabel(spec, item) || value });
+  }
+  if (options.length === 1) {
+    const fallback = choiceList(field.name);
+    return fallback && fallback.length ? fallback : options;
+  }
+  return options;
+}
+
+function ispSelectChoices(field) {
+  const options = field.ispOptions || {};
+  if (field.xType === "room" && field.name === "floorid") {
+    return [{ value: "", label: "(No Assigned Floor)" }].concat(
+      (options.floors || []).map((item) => ({ value: String(item.sourceId), label: item.name }))
+    );
+  }
+  if (["rack", "eqp"].includes(field.xType) && field.name === "roomid") {
+    return [{ value: "", label: "(No Assigned Room)" }].concat(
+      (options.rooms || []).map((item) => ({ value: String(item.sourceId), label: item.name }))
+    );
+  }
+  if (field.xType === "eqp" && field.name === "rackid") {
+    return [{ value: "", label: "(No Assigned Rack)" }].concat(
+      (options.racks || []).map((item) => ({
+        value: String(item.sourceId),
+        label: item.name,
+        roomid: item.roomid == null ? "" : String(item.roomid)
+      }))
+    );
+  }
+  if (field.name === "racktypeid") return materialTypeChoices("Rack Type");
+  if (field.name === "equipmenttypeid") return materialTypeChoices("Equipment Type");
+  return null;
+}
+
 function fieldEditor(field) {
-  const locked = isLockedField(field.name) || (field.xType === "tp" && field.name === "tasklistid");
+  const locked = isLockedField(field.name, field.xType) || (field.xType === "tp" && field.name === "tasklistid");
   if (locked) {
+    if (field.xType === "room" && field.name === "locationxobject") {
+      return `<span class="loc-field">${objectIcon("bdg")}<input name="${escapeHtml(field.name)}" value="${escapeHtml(field.value)}" readonly></span>`;
+    }
     if (/^(createtime|updatetime)$/i.test(field.name)) {
-      return `<input name="${escapeHtml(field.name)}" value="${escapeHtml(attrStamp(field.value))}" readonly>`;
+      return `<input name="${escapeHtml(field.name)}" value="${escapeHtml(["room", "floor"].includes(field.xType) ? ospRoomStamp(field.value) : attrStamp(field.value))}" readonly>`;
     }
     const type = field.xType === "tp" && /time$/i.test(field.name) ? "datetime-local" : "text";
     const value = type === "datetime-local" ? String(field.value || "").slice(0, 19) : field.value;
     return `<input name="${escapeHtml(field.name)}" type="${type}" value="${escapeHtml(value)}" readonly>`;
   }
-  let choices = choiceList(field.name);
+  let choices = ispSelectChoices(field) || typeIdChoices(field) || choiceList(field.name);
+  if (!choices && field.customdropdown) {
+    choices = choiceList(field.name) || (state.lookups[field.name]?.length ? state.lookups[field.name] : null);
+  }
+  if (!choices && field.name === "manufacturer" && ["rack", "eqp"].includes(field.xType)) {
+    choices = [{ value: "", label: "" }, ...MAKERS.map((name) => ({ value: name, label: name }))];
+  }
   if (field.xType === "tp" && field.name === "fibermngrtypeid" && choices) {
     choices = choices.filter((option) => option.value !== "" && option.label !== "(No Assigned Type)");
   }
   if (field.xType === "tp" && field.name === "installcompany" && choices && !choices.some((option) => option.label === "New Dropdown Item")) {
     choices = choices.concat([{ value: "New Dropdown Item", label: "New Dropdown Item" }]);
   }
+  if (field.xType === "tp" && field.name === "designation") {
+    const options = ["LIVE", "NOT LIVE", "NONE", "Orange", "Under Construction", "Godown / Shop"];
+    choices = [{ value: "", label: "" }].concat(options.map((name) => ({ value: name, label: name })));
+  }
+  if (field.xType === "pole" && field.name === "designation" && state.lookups.poledesignation?.length) {
+    choices = state.lookups.poledesignation;
+  }
+  if (field.xType === "planp" && field.name === "designation" && state.lookups.planpxdesignation?.length) {
+    choices = state.lookups.planpxdesignation;
+  }
+  if (field.xType === "planl" && field.name === "designation" && state.lookups.planlxdesignation?.length) {
+    choices = state.lookups.planlxdesignation;
+  }
+  if (field.xType === "pole" && field.name === "typ" && state.lookups.poletype?.length) {
+    choices = state.lookups.poletype;
+  }
+  if (field.xType === "pln" && field.name === "typ" && state.lookups.aerialstrandtype?.length) {
+    choices = state.lookups.aerialstrandtype;
+  }
+  if (field.xType === "planp" && field.name === "xtype" && state.lookups.planpxtype?.length) {
+    choices = state.lookups.planpxtype;
+  }
+  if (field.xType === "planl" && field.name === "xtype" && state.lookups.planlxtype?.length) {
+    choices = state.lookups.planlxtype;
+  }
   if (choices) {
     const current = field.value === null || field.value === undefined ? "" : String(field.value);
     const options = choices.map((option) => (typeof option === "string" ? { value: option, label: option } : option));
     if (!options.some((option) => option.value === current)) options.unshift({ value: current, label: current });
-    return `<select name="${escapeHtml(field.name)}">${options.map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === current ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}</select>`;
+    return `<select name="${escapeHtml(field.name)}">${options.map((option) => `<option value="${escapeHtml(option.value)}" ${option.value === current ? "selected" : ""} ${option.roomid != null ? `data-roomid="${escapeHtml(option.roomid)}"` : ""}>${escapeHtml(option.label)}</option>`).join("")}</select>`;
   }
   if (field.xType === "bdg" && (field.name === "clli" || field.name === "traffic")) {
     const preset = field.name === "clli"
@@ -2888,8 +3385,8 @@ function fieldEditor(field) {
     return `<textarea class="attr-expand" name="${escapeHtml(field.name)}" rows="4">${escapeHtml(field.value)}</textarea>`;
   }
   if (field.xType === "sp" && field.name === "locationxobject") {
-    const icon = field.locationType ? objectIcon(field.locationType) : "";
-    return `<span class="loc-field">${icon}<input name="${escapeHtml(field.name)}" value="${escapeHtml(field.value)}"></span>`;
+    const icon = objectIcon(field.locationType === "ap" || field.locationType === "pole" ? field.locationType : "bdg");
+    return `<span class="loc-field">${icon}<input name="${escapeHtml(field.name)}" value="${escapeHtml(field.value)}" readonly></span>`;
   }
   if (field.xType === "tp" && field.name === "pos") {
     return `<input name="${escapeHtml(field.name)}" type="number" value="${escapeHtml(field.value)}">`;
@@ -2913,8 +3410,59 @@ function prettyCaption(name, caption) {
 
 const EXTRA_FIELDS = {};
 
+const ROOM_EDITOR_FIELDS = [
+  ["roomid", "roomid"],
+  ["name", "name"],
+  ["x_table", "x_table"],
+  ["x_id", "x_id"],
+  ["floorid", "floorid"],
+  ["floor", "floor"],
+  ["pos", "pos"],
+  ["entry_info", "entry_info"],
+  ["phone", "phone"],
+  ["locationxobject", "Location"],
+  ["createtime", "Create Time"],
+  ["createuser", "Create User"],
+  ["updatetime", "updatetime"],
+  ["updateuser", "updateuser"]
+];
+
+const FLOOR_EDITOR_FIELDS = [
+  ["floorid", "Floor Id"],
+  ["name", "Name"],
+  ["pos", "Pos"],
+  ["createtime", "Create Time"],
+  ["createuser", "Create User"],
+  ["updatetime", "Update Time"],
+  ["updateuser", "Update User"]
+];
+
+function roomLocationValue(properties) {
+  const table = String(properties?.x_table || "").toLowerCase();
+  const xid = properties?.x_id;
+  if (table === "building" && xid != null && String(xid).trim() !== "") return `BDG-${xid}`;
+  return displayValue(properties?.locationxobject);
+}
+
 function fieldsFor(feature) {
   const properties = feature.properties || {};
+  if (feature.xType === "room") {
+    return ROOM_EDITOR_FIELDS.map(([name, caption]) => ({
+      name,
+      caption,
+      value: name === "locationxobject" ? roomLocationValue(properties) : displayValue(properties[name]),
+      xType: "room",
+      ispOptions: feature.ispOptions
+    }));
+  }
+  if (feature.xType === "floor") {
+    return FLOOR_EDITOR_FIELDS.map(([name, caption]) => ({
+      name,
+      caption,
+      value: displayValue(properties[name]),
+      xType: "floor"
+    }));
+  }
   const defs = state.fieldDefs
     .filter((field) => field.x_type === feature.xType && field.visible !== false)
     .sort((a, b) => (a.fieldorder || 0) - (b.fieldorder || 0) || String(a.caption).localeCompare(String(b.caption)));
@@ -2928,11 +3476,18 @@ function fieldsFor(feature) {
   for (const field of defs) {
     if (seen.has(field.fieldname)) continue;
     seen.add(field.fieldname);
+    const attr = (state.catalog || []).find((item) =>
+      item.category === "table_attribute"
+      && item.object_type === feature.xType
+      && (item.name === field.fieldname || item.properties?.fieldname === field.fieldname)
+    );
     fields.push({
       name: field.fieldname,
-      caption: feature.xType === "tp" ? (field.caption || field.fieldname) : prettyCaption(field.fieldname, field.caption),
+      caption: ["tp", "room"].includes(feature.xType) ? (field.caption || field.fieldname) : prettyCaption(field.fieldname, field.caption),
       value: displayValue(properties[field.fieldname]),
-      xType: feature.xType
+      xType: feature.xType,
+      ispOptions: feature.ispOptions,
+      customdropdown: Boolean(attr?.properties?.customdropdown)
     });
   }
   if (!fields.length) {
@@ -2946,8 +3501,30 @@ function fieldsFor(feature) {
 
 function spliceLocation(feature) {
   const related = feature.related || [];
+  const lng = Number(feature.centroid?.lng);
+  const lat = Number(feature.centroid?.lat);
+  let hosted = null;
+  if (Number.isFinite(lng) && Number.isFinite(lat)) {
+    for (const item of state.layerFeatures || []) {
+      if (item.xType !== "bdg" || !item.geometry) continue;
+      const kind = item.geometry.type;
+      if (kind !== "Polygon" && kind !== "MultiPolygon") continue;
+      try {
+        if (geometryContains(lng, lat, item.geometry)) {
+          hosted = item;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+  const linked = related.find((item) => item.xType === "bdg" && (item.role === "buildingid" || item.role === "location"))
+    || related.find((item) => item.xType === "bdg");
+  const host = linked || hosted;
+  if (host) return { name: host.name || "", locationType: "bdg" };
   const parent = related.find((item) => item.role === "location")
-    || related.find((item) => item.role === "buildingid" || item.role === "access_pointid" || item.role === "poleid");
+    || related.find((item) => item.role === "access_pointid" || item.role === "poleid");
   const stored = displayValue(feature.properties?.locationxobject);
   return { name: stored || parent?.name || "", locationType: parent?.xType || "" };
 }
@@ -2980,13 +3557,13 @@ function displayValue(value) {
 }
 
 function shownValue(field) {
-  const choices = choiceList(field.name);
+  const choices = ispSelectChoices(field) || choiceList(field.name);
   if (choices) {
     const match = choices.find((option) => String(option.value) === String(field.value));
     if (match && match.label) return match.label;
   }
   const text = displayValue(field.value);
-  if (/^(createtime|updatetime)$/i.test(field.name)) return attrStamp(text);
+  if (/^(createtime|updatetime)$/i.test(field.name)) return ["room", "floor"].includes(field.xType) ? ospRoomStamp(text) : attrStamp(text);
   if (/date|time/i.test(field.name)) {
     const iso = text.match(/^(\d{4}-\d{2}-\d{2})T/);
     if (iso) return iso[1];
@@ -4473,37 +5050,61 @@ function openCreate(xType, geometry, parent = state.createParent) {
   };
 }
 
+function ispTypeCatalog(kind) {
+  if (kind === "Rack") return { objectType: "Rack Type", selectedKey: "Rack Type" };
+  if (kind === "Equipment") return { objectType: "Equipment Type", selectedKey: "Equipment Type" };
+  return null;
+}
+
+function selectedIspType(kind) {
+  const spec = ispTypeCatalog(kind);
+  if (!spec) return { ready: true, typeId: null };
+  const selectedName = (state.settings.defaultTypes || {})[spec.selectedKey] || "";
+  const options = materialTypeChoices(spec.objectType).filter((item) => item.value !== "");
+  if (selectedName) {
+    const match = options.find((item) => item.label === selectedName || item.value === selectedName);
+    if (match) return { ready: true, typeId: match.value, label: match.label };
+  }
+  return { ready: false, options, objectType: spec.objectType };
+}
+
+async function createIspChild(parent, kind, typeId) {
+  const created = await api(`/api/features/${parent.id}/isp`, {
+    method: "POST",
+    body: JSON.stringify({ kind, typeId: typeId || null })
+  });
+  toast(created.message || `${kind} created`);
+  await openFeature(created.id, true, [parent]);
+}
+
 function addChildRecord(parent, kind) {
   if (!can("network", "create")) return;
-  openPanel(`Add ${kind}`, `
-    <form id="child-form">
-      ${row("Name", "name", "", true)}
-      ${row("Comments", "comments", "", true)}
-      <div class="panel-actions"><button class="primary" type="submit">Save</button></div>
+  const pending = selectedIspType(kind);
+  if (pending.ready) {
+    createIspChild(parent, kind, pending.typeId).catch((error) => {
+      toast(error.message || `Failed to create ${kind.toLowerCase()}`);
+    });
+    return;
+  }
+  openPanel(`Select ${pending.objectType}`, `
+    <form id="isp-type-form">
+      <p class="hint">OSPInsight opens a type selector before creating a ${escapeHtml(kind.toLowerCase())}.</p>
+      <div class="form-row"><label>${escapeHtml(pending.objectType)}</label>
+        <select name="typeId">
+          <option value="">(No Assigned Type)</option>
+          ${pending.options.map((item) => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="panel-actions"><button class="primary" type="submit">Create ${escapeHtml(kind)}</button></div>
     </form>`);
-  $("child-form").onsubmit = async (event) => {
+  $("isp-type-form").onsubmit = async (event) => {
     event.preventDefault();
-    const form = new FormData(event.target);
-    await api("/api/catalog", {
-      method: "POST",
-      body: JSON.stringify({
-        networkId: state.network.id,
-        category: kind.toLowerCase(),
-        objectType: parent.typeLabel || label(parent.xType),
-        name: form.get("name"),
-        properties: { parentId: parent.id, parentSourceId: parent.sourceId, comments: form.get("comments") }
-      })
-    });
-    await api("/api/notes", {
-      method: "POST",
-      body: JSON.stringify({
-        networkId: state.network.id,
-        featureId: parent.id,
-        title: `${kind}: ${form.get("name")}`,
-        body: form.get("comments") || ""
-      })
-    });
-    openFeature(parent.id, false);
+    const typeId = new FormData(event.target).get("typeId");
+    try {
+      await createIspChild(parent, kind, typeId);
+    } catch (error) {
+      toast(error.message || `Failed to create ${kind.toLowerCase()}`);
+    }
   };
 }
 
@@ -4743,20 +5344,125 @@ async function openFiles(id) {
   };
 }
 
+function ispNodeKey(node) {
+  return `${node.xType}:${node.xId}:${node.id}`;
+}
+
+function ispCollectKeys(node, keys) {
+  if (node.children?.length) {
+    keys.push(ispNodeKey(node));
+    node.children.forEach((child) => ispCollectKeys(child, keys));
+  }
+  return keys;
+}
+
+function ispFlatten(node, depth, expanded) {
+  const key = ispNodeKey(node);
+  const hasChildren = Boolean(node.children?.length);
+  const open = hasChildren && expanded.has(key);
+  const rows = [{ ...node, key, depth, hasChildren, open }];
+  if (open) {
+    for (const child of node.children) rows.push(...ispFlatten(child, depth + 1, expanded));
+  }
+  return rows;
+}
+
+function ispFlatExport(node, rows = []) {
+  rows.push(node);
+  for (const child of node.children || []) ispFlatExport(child, rows);
+  return rows;
+}
+
+function ispViewDefaultExpanded() {
+  const saved = (state.settings && state.settings.osp) || {};
+  return (saved["ISP View default display"] || "expanded") !== "collapsed";
+}
+
 async function openIspView(feature) {
-  const full = await api(`/api/features/${feature.id}`);
-  const related = full.related || [];
-  openPanel(`ISP View — ${full.name || full.sourceId || ""}`, `
-    <p class="hint">Inside plant linked to this building.</p>
-    ${related.length
-      ? related.map((item) => `<button type="button" class="related-item" data-open="${item.id}">${swatch(item)}<span><strong>${escapeHtml(item.typeLabel)} — ${escapeHtml(item.name || item.sourceId || "")}</strong><small>${escapeHtml(roleLabel(item.role))}</small></span></button>`).join("")
-      : `<p class="muted">No equipment is linked to this building yet.</p>`}
-    ${can("network", "create") ? `<div class="panel-actions"><button type="button" id="isp-equipment">Create Equipment</button></div>` : ""}`);
-  const add = $("isp-equipment");
-  if (add) add.onclick = () => addChildRecord(full, "Equipment");
-  $("panel-body").querySelectorAll("[data-open]").forEach((button) => {
-    button.onclick = () => openFeature(Number(button.dataset.open), false, [full]);
-  });
+  const data = await api(`/api/features/${feature.id}/isp-view`);
+  const titleName = data.host?.xName || feature.name || `BDG-${feature.sourceId || ""}`;
+  const title = `${titleName} - ISP VIEW`;
+  openPanel(title, `
+    <div class="isp-view">
+      <div class="isp-bar">
+        <button type="button" class="isp-export" title="Export">Export</button>
+        <button type="button" class="isp-expand" title="Expand All">Expand All</button>
+        <button type="button" class="isp-collapse" title="Collapse All">Collapse All</button>
+      </div>
+      <div class="isp-table-wrap">
+        <table class="isp-tree">
+          <thead><tr><th>Name</th><th>Id</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>`);
+  const win = $("float-panel");
+  win.classList.add("isp-win");
+  win.classList.remove("attr-win", "tp-edit-win", "sk-win", "patch-win");
+  win.style.width = `${Math.min(420, window.innerWidth - 48)}px`;
+  $("panel-title").innerHTML = `${objectIcon(data.host?.xType || feature.xType)} ${escapeHtml(title)}`;
+  wireIspView(win, feature, data);
+}
+
+function wireIspView(win, feature, data) {
+  const root = data.tree;
+  const rootKey = ispNodeKey(root);
+  const allKeys = ispCollectKeys(root, []);
+  const expanded = new Set(ispViewDefaultExpanded() ? allKeys : [rootKey]);
+  if (!expanded.has(rootKey)) expanded.add(rootKey);
+  const body = win.querySelector("tbody");
+  const paint = () => {
+    const rows = ispFlatten(root, 0, expanded);
+    body.innerHTML = rows.map((row) => `
+      <tr data-id="${row.id}" data-key="${escapeHtml(row.key)}" title="${escapeHtml(label(row.xType))}">
+        <td>
+          <span class="isp-name" style="padding-left:${row.depth * 16}px">
+            <button type="button" class="isp-toggle${row.hasChildren ? "" : " empty"}" data-key="${escapeHtml(row.key)}" aria-label="${row.open ? "Collapse" : "Expand"}">${row.hasChildren ? (row.open ? "▾" : "▸") : ""}</button>
+            ${objectIcon(row.xType)}<span>${escapeHtml(row.xName)}</span>
+          </span>
+        </td>
+        <td>${escapeHtml(row.xId ?? "")}</td>
+      </tr>`).join("");
+    body.querySelectorAll("tr").forEach((tr) => {
+      tr.onclick = () => {
+        body.querySelectorAll("tr").forEach((item) => item.classList.toggle("selected", item === tr));
+      };
+      tr.ondblclick = () => showOnMap(Number(tr.dataset.id));
+    });
+    body.querySelectorAll(".isp-toggle:not(.empty)").forEach((button) => {
+      button.onclick = (event) => {
+        event.stopPropagation();
+        const key = button.dataset.key;
+        if (expanded.has(key)) expanded.delete(key);
+        else expanded.add(key);
+        paint();
+      };
+    });
+    const empty = !(root.children || []).length;
+    win.querySelector(".isp-export").disabled = false;
+    win.querySelector(".isp-expand").disabled = empty;
+    win.querySelector(".isp-collapse").disabled = empty;
+  };
+  paint();
+  win.querySelector(".isp-expand").onclick = () => {
+    allKeys.forEach((key) => expanded.add(key));
+    expanded.add(rootKey);
+    paint();
+  };
+  win.querySelector(".isp-collapse").onclick = () => {
+    expanded.clear();
+    expanded.add(rootKey);
+    paint();
+  };
+  win.querySelector(".isp-export").onclick = () => {
+    const rows = ispFlatExport(root);
+    if (!rows.length) {
+      toast("No records available to export.");
+      return;
+    }
+    const lines = ["Name,Id,Type"].concat(rows.map((row) => `"${String(row.xName || "").replaceAll('"', '""')}",${row.xId ?? ""},"${label(row.xType)}"`));
+    downloadText(`${root.xName || "ISP"}-IspView.csv`, lines.join("\n"), "text/csv");
+  };
 }
 
 async function openTerminationEditor(id) {
@@ -5225,17 +5931,339 @@ const TERM_CONNECTORS_PORT = ["unk", "SC/APC", "LC/APC"];
 const TERM_STATUSES_PORT = ["Used", "Available", "Dead"];
 const TERM_PRIORITIES_PORT = ["high", "medium", "low", "unk"];
 
+function patchHostTitle(data) {
+  return data.host?.name || (data.host?.xType === "bdg" ? `BDG-${data.host.sourceId}` : String(data.host?.sourceId || ""));
+}
+
+function patchSelectOptions(items, valueKey, labelKey, selected, placeholder) {
+  const rows = [{ value: "", label: placeholder }, ...items.map((item) => ({
+    value: String(item[valueKey] ?? ""),
+    label: item[labelKey] || item.name || item.xName || ""
+  }))];
+  return rows.map((item) => `<option value="${escapeHtml(item.value)}" ${String(item.value) === String(selected ?? "") ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
+}
+
+function patchPortLabel(port) {
+  const patchLabel = `${port.fiberid || port.side || ""}:${port.grp || port.label || ""}`;
+  return `${port.num}:${patchLabel}`.replace(/:$/, "");
+}
+
+function patchDeviceValue(device) {
+  return device ? `${device.xType}_${device.xId}` : "";
+}
+
 async function openPatchEditor(feature) {
-  const full = await api(`/api/features/${feature.id}`);
-  const cables = (full.related || []).filter((item) => item.xType === "cab" || /cable/i.test(item.typeLabel || ""));
-  openPanel(`Patch Editor — ${full.name || full.sourceId || ""}`, `
-    <p class="hint">Cables that meet at this building.</p>
-    ${cables.length
-      ? cables.map((item) => `<button type="button" class="related-item" data-open="${item.id}">${swatch(item)}<span><strong>${escapeHtml(item.name || item.sourceId || "Cable")}</strong><small>${escapeHtml(item.typeLabel || "Cable")}</small></span></button>`).join("")
-      : `<p class="muted">No cables are linked to this building yet.</p>`}`);
-  $("panel-body").querySelectorAll("[data-open]").forEach((button) => {
-    button.onclick = () => openFeature(Number(button.dataset.open), false, [full]);
+  const data = await api(`/api/features/${feature.id}/patches`);
+  const title = `${patchHostTitle(data)} - Patch Editor`;
+  openPanel(title, patchEditorHtml(data), true);
+  const win = $("float-panel");
+  win.classList.add("patch-win", "patch-edit-win");
+  win.classList.remove("attr-win", "tp-edit-win", "sk-win");
+  win.style.width = `${Math.min(800, window.innerWidth - 48)}px`;
+  $("panel-title").innerHTML = `${objectIcon(data.host.xType)} ${escapeHtml(title)}`;
+  wirePatchEditor(win, feature, data);
+}
+
+function patchEditorHtml(data) {
+  return `
+    <div class="patch-editor">
+      <div class="patch-bar">
+        <button type="button" class="patch-existing" title="Show Existing Patches">Patches</button>
+      </div>
+      <div class="patch-create">
+        <div class="patch-col">
+          <h3>From</h3>
+          <div class="patch-field"><label>Room</label><select name="roomFrom"></select></div>
+          <div class="patch-field"><label>Rack</label><select name="rackFrom"></select></div>
+          <div class="patch-field"><label>Device</label><select name="deviceFrom"></select></div>
+          <div class="patch-field"><label>Port</label><select name="portFrom"></select></div>
+        </div>
+        <div class="patch-col">
+          <h3>To</h3>
+          <div class="patch-field"><label>Room</label><select name="roomTo"></select></div>
+          <div class="patch-field"><label>Rack</label><select name="rackTo"></select></div>
+          <div class="patch-field"><label>Device</label><select name="deviceTo"></select></div>
+          <div class="patch-field"><label>Port</label><select name="portTo"></select></div>
+        </div>
+      </div>
+      <div class="patch-actions">
+        <button type="button" name="createPatchBtn" disabled title="No ports selected">Create Patch</button>
+        <button type="button" name="deletePatchBtn" disabled title="No port selected">Delete Patch</button>
+      </div>
+    </div>`;
+}
+
+function wirePatchEditor(win, feature, initial) {
+  let data = initial;
+  const root = win.querySelector(".patch-editor");
+  const fillSelect = (name, html) => {
+    const select = root.querySelector(`select[name="${name}"]`);
+    const previous = select.value;
+    select.innerHTML = html;
+    if ([...select.options].some((option) => option.value === previous)) select.value = previous;
+  };
+  const selectedRoom = (side) => {
+    const value = root.querySelector(`select[name="room${side}"]`).value;
+    return data.rooms.find((item) => String(item.roomid) === value) || { roomid: -1, name: "<all>" };
+  };
+  const selectedRack = (side) => {
+    const value = root.querySelector(`select[name="rack${side}"]`).value;
+    return data.racks.find((item) => String(item.rackid) === value) || { rackid: -1, name: "<all>" };
+  };
+  const selectedDevice = (side) => {
+    const value = root.querySelector(`select[name="device${side}"]`).value;
+    if (!value) return null;
+    const [xType, xId] = value.split("_");
+    return data.devices.find((item) => item.xType === xType && String(item.xId) === String(xId)) || null;
+  };
+  const selectedPort = (side) => {
+    const device = selectedDevice(side);
+    const value = root.querySelector(`select[name="port${side}"]`).value;
+    if (!device || !value) return null;
+    const ports = data.portsByDevice[`${device.xType}_${device.xId}`] || [];
+    return ports.find((item) => String(item.portid) === value) || null;
+  };
+  const patchedPort = (device, port) => {
+    if (!device || !port) return null;
+    return data.patches.find((item) =>
+      (String(item.fromPort?.xType) === device.xType && Number(item.fromPort?.xId) === Number(device.xId) && Number(item.fromPort?.portid) === Number(port.portid))
+      || (String(item.toPort?.xType) === device.xType && Number(item.toPort?.xId) === Number(device.xId) && Number(item.toPort?.portid) === Number(port.portid))
+    ) || null;
+  };
+  const refresh = () => {
+    ["From", "To"].forEach((side) => {
+      const room = selectedRoom(side);
+      const rack = selectedRack(side);
+      fillSelect(`room${side}`, patchSelectOptions(data.rooms, "roomid", "name", room.roomid > 0 ? room.roomid : "", "<all>"));
+      const racks = data.racks.filter((item) => room.roomid < 0 || item.roomid == null || Number(item.roomid) === Number(room.roomid));
+      fillSelect(`rack${side}`, patchSelectOptions(racks, "rackid", "name", rack.rackid > 0 ? rack.rackid : "", "<all>"));
+      const devices = data.devices.filter((item) => {
+        const roomOk = room.roomid < 0 || item.roomid == null || Number(item.roomid) === Number(room.roomid);
+        const rackOk = rack.rackid < 0 || item.rackid == null || Number(item.rackid) === Number(rack.rackid);
+        return roomOk && rackOk;
+      });
+      const device = selectedDevice(side);
+      fillSelect(`device${side}`, `<option value="">&lt;choose one&gt;</option>${devices.map((item) => `<option value="${escapeHtml(patchDeviceValue(item))}" ${device && item.xType === device.xType && Number(item.xId) === Number(device.xId) ? "selected" : ""}>${escapeHtml(item.xName)}</option>`).join("")}`);
+      const current = selectedDevice(side);
+      const ports = current ? (data.portsByDevice[`${current.xType}_${current.xId}`] || []) : [];
+      const port = selectedPort(side);
+      fillSelect(`port${side}`, `<option value=""></option>${ports.map((item) => {
+        const used = patchedPort(current, item);
+        const extra = used ? ` (${used.fromDevice === current.xName ? used.toDevice : used.fromDevice}(${used.fromDevice === current.xName ? used.toPortNum : used.fromPortNum}))` : "";
+        return `<option value="${escapeHtml(String(item.portid))}" ${port && Number(port.portid) === Number(item.portid) ? "selected" : ""}>${escapeHtml(`${patchPortLabel(item)}${extra}`)}</option>`;
+      }).join("")}`);
+    });
+    const fromPort = selectedPort("From");
+    const toPort = selectedPort("To");
+    const fromDevice = selectedDevice("From");
+    const toDevice = selectedDevice("To");
+    const createBtn = root.querySelector('button[name="createPatchBtn"]');
+    const deleteBtn = root.querySelector('button[name="deletePatchBtn"]');
+    if (!fromPort || !toPort) {
+      createBtn.disabled = true;
+      createBtn.title = "No ports selected";
+    } else if (fromDevice && toDevice && fromDevice.xType === toDevice.xType && Number(fromDevice.xId) === Number(toDevice.xId) && Number(fromPort.portid) === Number(toPort.portid)) {
+      createBtn.disabled = true;
+      createBtn.title = "Duplicate ports selected";
+    } else if (patchedPort(fromDevice, fromPort) || patchedPort(toDevice, toPort)) {
+      createBtn.disabled = true;
+      createBtn.title = "Selected ports are in use";
+    } else {
+      createBtn.disabled = false;
+      createBtn.title = "";
+    }
+    const deletePort = toPort || fromPort;
+    const deleteDevice = toPort ? toDevice : fromDevice;
+    if (!deletePort) {
+      deleteBtn.disabled = true;
+      deleteBtn.title = "No port selected";
+    } else if (!patchedPort(deleteDevice, deletePort)) {
+      deleteBtn.disabled = true;
+      deleteBtn.title = "Port does not have a patch";
+    } else {
+      deleteBtn.disabled = false;
+      deleteBtn.title = "";
+    }
+  };
+  root.querySelectorAll("select").forEach((select) => {
+    select.onchange = refresh;
   });
+  refresh();
+  root.querySelector(".patch-existing").onclick = () => openExistingPatches(feature);
+  root.querySelector('button[name="createPatchBtn"]').onclick = async () => {
+    const fromDevice = selectedDevice("From");
+    const toDevice = selectedDevice("To");
+    const fromPort = selectedPort("From");
+    const toPort = selectedPort("To");
+    if (!fromDevice || !toDevice || !fromPort || !toPort) return;
+    try {
+      data = await api(`/api/features/${feature.id}/patches`, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "create",
+          patchType: (data.patchTypes[0] || {}).text || "",
+          units: "unk",
+          from: { ...fromPort, xType: fromDevice.xType, xId: fromDevice.xId, featureId: fromDevice.id },
+          to: { ...toPort, xType: toDevice.xType, xId: toDevice.xId, featureId: toDevice.id }
+        })
+      });
+      toast("Save Successful");
+      refresh();
+    } catch (error) {
+      toast(error.message || "There was a problem creating the patch");
+    }
+  };
+  root.querySelector('button[name="deletePatchBtn"]').onclick = async () => {
+    const fromPort = selectedPort("From");
+    const toPort = selectedPort("To");
+    const fromDevice = selectedDevice("From");
+    const toDevice = selectedDevice("To");
+    const patch = patchedPort(toDevice, toPort) || patchedPort(fromDevice, fromPort);
+    if (!patch) return;
+    if (!window.confirm("Delete this patch?")) return;
+    try {
+      data = await api(`/api/features/${feature.id}/patches`, {
+        method: "POST",
+        body: JSON.stringify({ action: "delete", patchid: patch.patchid })
+      });
+      toast("Delete successful");
+      refresh();
+    } catch (error) {
+      toast(error.message || "There was a problem deleting the patch");
+    }
+  };
+}
+
+const EXISTING_PATCH_COLUMNS = [
+  ["fromDevice", "Device"],
+  ["fromPortNum", "Port"],
+  ["fromGroup", "Group"],
+  ["fromFiber", "Fiber"],
+  ["fromLabel", "Label"],
+  ["patchType", "Patch Type"],
+  ["length", "Length"],
+  ["units", "Units"],
+  ["toDevice", "Device"],
+  ["toPortNum", "Port"],
+  ["toGroup", "Group"],
+  ["toFiber", "Fiber"],
+  ["toLabel", "Label"]
+];
+
+async function openExistingPatches(feature) {
+  const data = await api(`/api/features/${feature.id}/patches`);
+  const title = `${patchHostTitle(data)} - EXISTING PATCHES`;
+  openPanel(title, existingPatchesHtml(data), true);
+  const win = $("float-panel");
+  win.classList.add("patch-win");
+  win.classList.remove("attr-win", "tp-edit-win", "sk-win", "patch-edit-win");
+  win.style.width = `${Math.min(980, window.innerWidth - 48)}px`;
+  $("panel-title").innerHTML = `${objectIcon(data.host.xType)} ${escapeHtml(title)}`;
+  wireExistingPatches(win, feature, data);
+}
+
+function existingPatchesHtml(data) {
+  return `
+    <div class="patch-existing-win">
+      <div class="patch-bar">
+        <button type="button" class="patch-refresh" title="Refresh">↻</button>
+        <button type="button" class="patch-map" title="Map">Map</button>
+        <button type="button" class="patch-edit" title="Edit Patches">Edit Patches</button>
+        <button type="button" class="patch-csv" title="Save as CSV">CSV</button>
+      </div>
+      <div class="patch-devices">
+        <label>Devices:</label>
+        <select name="device"></select>
+      </div>
+      <div class="patch-table-wrap">
+        <table class="patch-table">
+          <thead><tr>${EXISTING_PATCH_COLUMNS.map(([, label]) => `<th>${label}</th>`).join("")}</tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function wireExistingPatches(win, feature, initial) {
+  let data = initial;
+  const root = win.querySelector(".patch-existing-win");
+  const deviceSelect = root.querySelector('select[name="device"]');
+  const paint = (next) => {
+    data = next;
+    const selected = deviceSelect.value;
+    deviceSelect.innerHTML = `<option value="">&lt;all devices&gt;</option>${data.devices.map((item) => {
+      const value = patchDeviceValue(item);
+      return `<option value="${escapeHtml(value)}" ${value === selected ? "selected" : ""}>${escapeHtml(item.xName)}</option>`;
+    }).join("")}`;
+    const [xType, xId] = String(deviceSelect.value || "").split("_");
+    const device = data.devices.find((item) => item.xType === xType && String(item.xId) === String(xId));
+    const rows = device
+      ? data.patches.filter((item) =>
+        (Number(item.fromDeviceId) === Number(device.xId) && item.fromPort?.xType === device.xType)
+        || (Number(item.toDeviceId) === Number(device.xId) && item.toPort?.xType === device.xType)
+      )
+      : data.patches;
+    const body = root.querySelector("tbody");
+    body.innerHTML = rows.map((item) => `<tr data-patchid="${item.patchid}">${EXISTING_PATCH_COLUMNS.map(([key]) => {
+      if (key === "patchType") {
+        return `<td><select data-field="patchType">${(data.patchTypes || []).map((type) => `<option value="${escapeHtml(type.text)}" ${type.text === item.patchType ? "selected" : ""}>${escapeHtml(type.text)}</option>`).join("")}</select></td>`;
+      }
+      if (key === "length") return `<td><input data-field="length" value="${escapeHtml(item.length ?? "")}"></td>`;
+      if (key === "units") {
+        return `<td><select data-field="units">${(data.units || []).map((unit) => `<option value="${escapeHtml(unit)}" ${unit === item.units ? "selected" : ""}>${escapeHtml(unit)}</option>`).join("")}</select></td>`;
+      }
+      return `<td>${escapeHtml(item[key] ?? "")}</td>`;
+    }).join("")}</tr>`).join("");
+    body.querySelectorAll("tr").forEach((row) => {
+      row.onclick = () => {
+        body.querySelectorAll("tr").forEach((item) => item.classList.toggle("selected", item === row));
+      };
+      row.querySelectorAll("[data-field]").forEach((field) => {
+        field.onchange = async (event) => {
+          event.stopPropagation();
+          try {
+            data = await api(`/api/features/${feature.id}/patches`, {
+              method: "POST",
+              body: JSON.stringify({
+                action: "update",
+                patchid: Number(row.dataset.patchid),
+                [field.dataset.field]: field.value
+              })
+            });
+            toast("Patch updated");
+            paint(data);
+          } catch (error) {
+            toast(error.message || "There was a problem updating the patch");
+          }
+        };
+      });
+    });
+  };
+  paint(data);
+  deviceSelect.onchange = () => paint(data);
+  root.querySelector(".patch-refresh").onclick = async () => {
+    paint(await api(`/api/features/${feature.id}/patches`));
+  };
+  root.querySelector(".patch-map").onclick = () => showOnMap(feature.id);
+  root.querySelector(".patch-edit").onclick = () => openPatchEditor(feature);
+  root.querySelector(".patch-csv").onclick = () => {
+    const [xType, xId] = String(deviceSelect.value || "").split("_");
+    const device = data.devices.find((item) => item.xType === xType && String(item.xId) === String(xId));
+    const rows = device
+      ? data.patches.filter((item) =>
+        (Number(item.fromDeviceId) === Number(device.xId) && item.fromPort?.xType === device.xType)
+        || (Number(item.toDeviceId) === Number(device.xId) && item.toPort?.xType === device.xType)
+      )
+      : data.patches;
+    if (!rows.length) {
+      toast("No data to export");
+      return;
+    }
+    const lines = [EXISTING_PATCH_COLUMNS.map(([, label]) => label).join(",")].concat(
+      rows.map((item) => EXISTING_PATCH_COLUMNS.map(([key]) => `"${String(item[key] ?? "").replaceAll('"', '""')}"`).join(","))
+    );
+    downloadText(`${patchHostTitle(data)}-Patches.csv`, lines.join("\n"), "text/csv");
+  };
 }
 
 async function addWorkOrder(feature) {
@@ -5486,10 +6514,17 @@ function splitterCapacity(item) {
 }
 
 function splitterTypeOptions() {
+  const seen = new Set();
   return state.catalog
-    .filter((item) => item.object_type === "PON Splitter Type")
+    .filter((item) => item.category === "material_type" && item.object_type === "PON Splitter Type")
     .map((item) => ({ ...item, capacity: splitterCapacity(item) }))
-    .filter((item) => item.capacity > 0);
+    .filter((item) => item.capacity > 0)
+    .filter((item) => {
+      const key = String(item.properties?.xId ?? item.name);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 function spanChoices(data) {
@@ -6386,44 +7421,19 @@ document.querySelectorAll(".nav-item").forEach((button) => {
       if (isAdmin()) await showUsers();
       return;
     }
+    if (panel === "backend" && !isAdmin()) return;
     if (button.dataset.access && !can(button.dataset.access, "view")) return;
-    if (panel === "maptools") showMapView();
     const sub = document.querySelector(`.sub[data-for="${panel}"]`);
     if (sub) {
       sub.classList.toggle("open");
       button.classList.toggle("open");
       return;
     }
-    if (panel === "alarms") showAlarms();
-    if (panel === "notes") showNotes();
     if (panel === "log") showLog();
     if (panel === "preferences") showSettings();
   });
 });
 
-document.querySelector(".sub[data-for='maptools']").addEventListener("click", (event) => {
-  const action = event.target.closest("button")?.dataset.action;
-  if (action === "refresh") loadFeatures();
-  if (action === "clear-highlight") { state.selectedId = null; loadFeatures(); }
-  if (action === "clear-map") { state.visible = Object.fromEntries(Object.keys(state.visible).map((key) => [key, false])); renderLegend(); loadFeatures(); }
-  if (action === "layers") showLayers();
-  if (action === "overlays") showOverlays();
-  if (action === "bookmark") showBookmarks();
-  if (action === "geocode") showGeocode();
-});
-
-$("type-list").addEventListener("click", (event) => {
-  const type = event.target.closest("button")?.dataset.openTypes;
-  if (type) showCatalog("default_type", type);
-});
-$("attribute-list").addEventListener("click", (event) => {
-  const type = event.target.closest("button")?.dataset.attributes;
-  if (type) showAttributes(type);
-});
-$("theme-list").addEventListener("click", (event) => {
-  const xType = event.target.closest("button")?.dataset.theme;
-  if (xType) showTheme(xType);
-});
 $("network-list").addEventListener("click", (event) => {
   const id = Number(event.target.closest("button")?.dataset.network);
   const network = state.networks.find((item) => item.id === id);
@@ -6436,6 +7446,253 @@ $("network-list").addEventListener("click", (event) => {
   if (bounds) state.map.fitBounds(bounds);
   loadFeatures();
 });
+
+$("backend-list")?.addEventListener("click", (event) => {
+  if (!isAdmin()) return;
+  const btn = event.target.closest("button");
+  if (!btn || !$("backend-list").contains(btn)) return;
+  if (btn.dataset.typeKey) {
+    openTypeTable(btn.dataset.typeKey);
+    return;
+  }
+  if (btn.dataset.attrName) {
+    showAttributes(btn.dataset.attrName);
+    return;
+  }
+  if (btn.dataset.defaultName) {
+    showCatalog("default_type", btn.dataset.defaultName);
+    return;
+  }
+  if (btn.dataset.lookupKey) {
+    showCatalog("osp_lookup", btn.dataset.lookupKey);
+    return;
+  }
+  if (btn.dataset.themeKey) {
+    showTheme(btn.dataset.themeKey);
+    return;
+  }
+  if (btn.dataset.ospiStyle) {
+    showOspiStyles(btn.dataset.ospiStyle);
+    return;
+  }
+  if (btn.dataset.customStyle) {
+    showCustomStyles(btn.dataset.customStyle);
+    return;
+  }
+  if (!btn.id || !btn.id.endsWith("-tab")) return;
+  const panel = btn.nextElementSibling;
+  if (!panel || !panel.classList.contains("sub")) return;
+  const open = !panel.classList.contains("open");
+  const list = $("backend-list");
+  list.querySelectorAll(":scope > .backend-tab-block > .sub").forEach((el) => el.classList.remove("open"));
+  list.querySelectorAll(":scope > .backend-tab-block > .backend-tab").forEach((el) => el.classList.remove("open"));
+  if (open) {
+    if (panel.children.length) panel.classList.add("open");
+    btn.classList.add("open");
+    if (btn.id === "backend-attributes-tab") showAttributes(ATTRIBUTE_MENU[0]);
+    if (btn.id === "backend-defaults-tab") showDefaultNames();
+    if (btn.id === "backend-dropdowns-tab") showDropdowns();
+    if (btn.id === "backend-ospi-style-tab") showOspiStyles();
+    if (btn.id === "backend-custom-style-tab") showCustomStyles();
+  }
+});
+
+async function showDefaultNames() {
+  let rows = [];
+  try {
+    rows = await api("/api/default-names");
+  } catch (error) {
+    toast(error.message || "Default names were not found.");
+    return;
+  }
+  let selected = 0;
+  const draw = () => {
+    const body = $("panel-body")?.querySelector(".default-name-body");
+    if (!body) return;
+    body.innerHTML = rows.map((row, index) => `<tr data-row="${index}">
+      <td>${escapeHtml(row.s3 || row.name || "")}</td>
+      <td><input type="text" data-field="s2" value="${escapeHtml(row.s2 || "")}"></td>
+      <td><input type="number" data-field="n1" value="${escapeHtml(row.n1 == null ? "" : String(row.n1))}"></td>
+    </tr>`).join("") || `<tr><td colspan="3">No records.</td></tr>`;
+    body.querySelectorAll("tr[data-row]").forEach((tr) => {
+      tr.classList.toggle("selected", Number(tr.dataset.row) === selected);
+      tr.onclick = () => {
+        selected = Number(tr.dataset.row);
+        body.querySelectorAll("tr").forEach((item) => item.classList.toggle("selected", item === tr));
+      };
+    });
+    body.querySelectorAll("input").forEach((control) => {
+      const apply = () => {
+        const index = Number(control.closest("tr")?.dataset.row);
+        if (!Number.isFinite(index) || !rows[index]) return;
+        selected = index;
+        if (control.dataset.field === "n1") rows[index].n1 = control.value === "" ? null : Number(control.value);
+        else rows[index][control.dataset.field] = control.value;
+        body.querySelectorAll("tr").forEach((item) => item.classList.toggle("selected", Number(item.dataset.row) === selected));
+      };
+      control.onchange = apply;
+      control.oninput = apply;
+      control.onblur = async () => {
+        apply();
+        try {
+          await api("/api/default-names", {
+            method: "PUT",
+            body: JSON.stringify({ networkId: state.network?.id, rows })
+          });
+        } catch (error) {
+          toast(error.message || "Default names were not saved.");
+        }
+      };
+    });
+  };
+  openPanel("DEFAULT NETWORK OBJECT NAME", `
+    <div class="type-table default-name-table">
+      <div class="type-grid-wrap">
+        <table class="type-grid default-name-grid">
+          <thead><tr><th></th><th></th><th></th></tr></thead>
+          <tbody class="default-name-body"></tbody>
+        </table>
+      </div>
+    </div>`, true);
+  $("float-panel")?.classList.add("type-win", "default-name-win");
+  draw();
+}
+
+async function showDropdowns(typeName) {
+  let names = [];
+  try {
+    names = await api("/api/dropdowns");
+  } catch (error) {
+    toast(error.message || "Dropdowns were not found.");
+    return;
+  }
+  const selectedName = typeName && names.some((item) => item.name === typeName) ? typeName : (names[0]?.name || "");
+  const canEdit = can("types", "save") || can("types", "edit") || can("types", "create");
+  let win = document.querySelector("main .float-win.dropdown-win");
+  if (!win) {
+    openPanel("DROPDOWNS", `
+      <div class="attr-split">
+        <div class="attr-split-list" id="dropdown-object-list">
+          ${names.map((item) => `<button type="button" data-dropdown-pick="${escapeHtml(item.name)}">${escapeHtml(item.name)}</button>`).join("")}
+        </div>
+        <div class="attr-split-main">
+          <div class="type-table attr-def-table">
+            <div class="type-toolbar attr-toolbar">
+              ${canEdit ? `<button type="button" id="dropdown-add" class="attr-tb-icon" title="Add" aria-label="Add"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg></button>
+              <button type="button" id="dropdown-delete" class="attr-tb-icon" title="Delete" aria-label="Delete"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"/></svg></button>` : ""}
+            </div>
+            <div class="type-grid-wrap">
+              <table class="type-grid dropdown-grid">
+                <thead><tr><th>Value</th><th>Color</th></tr></thead>
+                <tbody class="dropdown-grid-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>`, true);
+    win = $("float-panel");
+    win?.classList.add("type-win", "dropdown-win", "attr-def-win");
+  } else {
+    bringWindow(win);
+  }
+  if (!win) return;
+  win._dropdown = win._dropdown || { name: "", rows: [], selected: null };
+  const saveItems = async () => {
+    const name = win._dropdown.name;
+    if (!name) return;
+    const rows = (win._dropdown.rows || []).filter((row) => String(row.s2 || row.name || "").trim() !== "");
+    await api("/api/dropdowns/items", {
+      method: "PUT",
+      body: JSON.stringify({ networkId: state.network?.id, name, rows })
+    });
+    await refreshBackendSettings();
+  };
+  const draw = () => {
+    const rows = win._dropdown.rows || [];
+    const body = win.querySelector(".dropdown-grid-body");
+    if (!body) return;
+    body.innerHTML = rows.map((row, index) => `<tr data-row="${index}">
+      <td><input type="text" data-field="s2" value="${escapeHtml(row.s2 || row.name || "")}"></td>
+      <td><input type="text" data-field="s3" value="${escapeHtml(row.s3 || "")}"></td>
+    </tr>`).join("") || `<tr><td colspan="2">No records.</td></tr>`;
+    body.querySelectorAll("tr[data-row]").forEach((tr) => {
+      tr.classList.toggle("selected", Number(tr.dataset.row) === win._dropdown.selected);
+      tr.onclick = () => {
+        win._dropdown.selected = Number(tr.dataset.row);
+        body.querySelectorAll("tr").forEach((item) => item.classList.toggle("selected", item === tr));
+      };
+    });
+    body.querySelectorAll("input").forEach((control) => {
+      const apply = () => {
+        const index = Number(control.closest("tr")?.dataset.row);
+        if (!Number.isFinite(index) || !win._dropdown.rows[index]) return;
+        win._dropdown.selected = index;
+        win._dropdown.rows[index][control.dataset.field] = control.value;
+        if (control.dataset.field === "s2") win._dropdown.rows[index].name = control.value;
+        body.querySelectorAll("tr").forEach((item) => item.classList.toggle("selected", Number(item.dataset.row) === index));
+      };
+      control.onchange = apply;
+      control.oninput = apply;
+      control.onblur = async () => {
+        apply();
+        try { await saveItems(); } catch (error) { toast(error.message || "The dropdown was not saved."); }
+      };
+    });
+  };
+  win.querySelectorAll("[data-dropdown-pick]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.dropdownPick === selectedName);
+    btn.onclick = () => {
+      if (btn.dataset.dropdownPick !== win._dropdown.name) showDropdowns(btn.dataset.dropdownPick);
+    };
+  });
+  const add = win.querySelector("#dropdown-add");
+  if (add) add.onclick = async () => {
+    if (!win._dropdown.name) {
+      toast("Select a dropdown.");
+      return;
+    }
+    win._dropdown.rows = win._dropdown.rows || [];
+    win._dropdown.rows.push({ s1: win._dropdown.name, s2: "New Dropdown Item", s3: "", name: "New Dropdown Item" });
+    win._dropdown.selected = win._dropdown.rows.length - 1;
+    draw();
+    try {
+      await saveItems();
+    } catch (error) {
+      toast(error.message || "The dropdown was not added.");
+      return;
+    }
+    const input = win.querySelector(`.dropdown-grid-body tr[data-row="${win._dropdown.selected}"] input[data-field="s2"]`);
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  };
+  const drop = win.querySelector("#dropdown-delete");
+  if (drop) drop.onclick = async () => {
+    const index = win._dropdown.selected;
+    if (!Number.isFinite(index) || !win._dropdown.rows[index]) {
+      toast("Select a row.");
+      return;
+    }
+    win._dropdown.rows.splice(index, 1);
+    win._dropdown.selected = win._dropdown.rows.length ? Math.min(index, win._dropdown.rows.length - 1) : null;
+    try {
+      await saveItems();
+      draw();
+    } catch (error) {
+      toast(error.message || "The dropdown was not deleted.");
+    }
+  };
+  if (win._dropdown.name !== selectedName) win._dropdown.selected = null;
+  win._dropdown.name = selectedName;
+  try {
+    win._dropdown.rows = selectedName ? await api(`/api/dropdowns/items?name=${encodeURIComponent(selectedName)}`) : [];
+  } catch (error) {
+    win._dropdown.rows = [];
+    toast(error.message || "Dropdown items were not found.");
+  }
+  draw();
+}
 
 function showCatalog(category, objectType) {
   if (category === "default_type" && DEFAULT_TYPE_OPTIONS[objectType]) {
@@ -6469,6 +7726,1074 @@ function showCatalog(category, objectType) {
   const items = state.catalog.filter((item) => item.category === category && item.object_type === objectType);
   openPanel(objectType, `
     <div id="catalog-items">${items.map((item) => `<div class="list-card"><strong>${escapeHtml(item.name)}</strong></div>`).join("") || `<p class="muted">None saved yet.</p>`}</div>`);
+}
+
+function materialTypeSpec(key) {
+  return MATERIAL_TYPES.find((item) => item.key === key);
+}
+
+function materialTypeOptions(spec, field, current) {
+  const source = spec.selects && spec.selects[field];
+  if (!source) return null;
+  let options = Array.isArray(source)
+    ? source
+    : (state.lookups[source] || []).map((item) => item.value || item.label);
+  if (source === "manufacturer" && !options.length) options = MAKERS;
+  const list = [""].concat(options.filter((item) => String(item) !== ""));
+  const value = current == null ? "" : String(current);
+  if (value && !list.includes(value)) list.splice(1, 0, value);
+  return list;
+}
+
+function materialTypeValue(row, field) {
+  if (!row) return "";
+  const value = row[field];
+  return value == null ? "" : String(value);
+}
+
+async function openTypeTable(key) {
+  const spec = materialTypeSpec(key);
+  if (!spec) return;
+  document.querySelectorAll("main .float-win.type-win").forEach((win) => closeWindow(win));
+  const rows = await api(`/api/material-types/${spec.key}`);
+  let selected = null;
+  const draw = () => {
+    const filter = $("type-filter");
+    const fieldSelect = $("panel-body")?.querySelector(".type-search select");
+    const text = String(filter?.value || "").trim().toLowerCase();
+    const field = fieldSelect && fieldSelect.selectedIndex > 0 ? spec.fields[fieldSelect.selectedIndex - 1] : "";
+    const shown = rows.filter((row) => {
+      if (!text) return true;
+      if (field) return materialTypeValue(row, field).toLowerCase().includes(text);
+      return spec.fields.some((name) => materialTypeValue(row, name).toLowerCase().includes(text));
+    });
+    $("panel-body").querySelector(".type-grid-body").innerHTML = shown.map((row) => `<tr data-row-id="${row.id}">${spec.fields.map((field) => `<td>${escapeHtml(materialTypeValue(row, field))}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${spec.fields.length}">No records.</td></tr>`;
+    $("panel-body").querySelectorAll(".type-grid-body tr[data-row-id]").forEach((tr) => {
+      tr.onclick = () => {
+        selected = rows.find((row) => String(row.id) === tr.dataset.rowId) || null;
+        $("panel-body").querySelectorAll(".type-grid-body tr").forEach((item) => item.classList.toggle("selected", item === tr));
+      };
+      tr.ondblclick = () => openTypeEditor(spec, selected, rows);
+    });
+  };
+  openPanel(spec.label.toUpperCase(), `
+    <div class="type-table">
+      <div class="type-toolbar">
+        ${can("types", "create") ? `<button type="button" id="type-new">New</button>` : ""}
+        ${can("types", "edit") ? `<button type="button" id="type-edit">Edit</button>` : ""}
+        ${spec.key === "devicetype" ? `<button type="button" id="type-strands">Strands</button><button type="button" id="type-connectivity">Connectivity</button>` : ""}
+        ${can("types", "delete") ? `<button type="button" id="type-delete-row">Delete</button>` : ""}
+        <label class="type-search"><select><option>All Fields</option>${spec.fields.map((field) => `<option>${escapeHtml(field)}</option>`).join("")}</select>
+        <input id="type-filter" placeholder="Search"></label>
+      </div>
+      <div class="type-grid-wrap">
+        <table class="type-grid">
+          <thead><tr>${spec.fields.map((field) => `<th>${escapeHtml(field)}</th>`).join("")}</tr></thead>
+          <tbody class="type-grid-body"></tbody>
+        </table>
+      </div>
+    </div>`, true);
+  $("float-panel")?.classList.add("type-win");
+  draw();
+  const filter = $("type-filter");
+  if (filter) filter.oninput = () => draw();
+  const fieldSelect = $("panel-body")?.querySelector(".type-search select");
+  if (fieldSelect) fieldSelect.onchange = () => draw();
+  const create = $("type-new");
+  if (create) create.onclick = () => openTypeEditor(spec, null, rows);
+  const edit = $("type-edit");
+  if (edit) edit.onclick = () => {
+    if (!selected) {
+      toast("Select a record to edit");
+      return;
+    }
+    openTypeEditor(spec, selected, rows);
+  };
+  const drop = $("type-delete-row");
+  if (drop) drop.onclick = async () => {
+    if (!selected) {
+      toast("Select a record to delete");
+      return;
+    }
+    try {
+      await api(`/api/material-types/${selected.id}`, { method: "DELETE" });
+      await refreshBackendSettings();
+      toast("The record was deleted.");
+      openTypeTable(spec.key);
+    } catch (error) {
+      toast(error.message || "The record was not deleted.");
+    }
+  };
+  const strands = $("type-strands");
+  if (strands) strands.onclick = () => {
+    if (!selected) {
+      toast("Select a record");
+      return;
+    }
+    openSplitterStrands(selected);
+  };
+  const connectivity = $("type-connectivity");
+  if (connectivity) connectivity.onclick = () => {
+    if (!selected) {
+      toast("Select a record");
+      return;
+    }
+    openSplitterConnectivity(selected);
+  };
+}
+
+function splitterTermTypes(rows) {
+  const list = [];
+  for (const row of rows || []) {
+    const value = row.termType || row.conntypez;
+    if (value && !list.includes(value)) list.push(value);
+  }
+  if (!list.includes("pigtail")) list.unshift("pigtail");
+  return list;
+}
+
+function splitterStrands(record) {
+  if (Array.isArray(record.strands) && record.strands.length) {
+    return record.strands.map((row, index) => ({
+      num: Number(row.num || index + 1),
+      label: row.label || row.conntypea || "",
+      termType: row.termType || row.termtype || row.conntypez || "pigtail",
+      strandid: row.strandid
+    })).sort((left, right) => left.num - right.num);
+  }
+  const count = Number(record.capacity) || Number(record.power_draw_units) + 1 || 0;
+  const rows = [];
+  if (count > 0) rows.push({ num: 1, label: "Input", termType: "pigtail" });
+  for (let index = 1; index < count; index += 1) {
+    rows.push({ num: index + 1, label: `Output ${index}`, termType: "pigtail" });
+  }
+  return rows;
+}
+
+function splitterConnections(record) {
+  const strands = splitterStrands(record);
+  const saved = Array.isArray(record.connections) ? record.connections : [];
+  return strands.map((row, index) => {
+    const match = saved.find((item) =>
+      Number(item.x_id_a) === Number(row.strandid)
+      || Number(item.num) === Number(row.num)
+      || String(item.label) === String(row.label)
+    );
+    const connectionType = match?.inorout || match?.connectionType || (index === 0 ? "input" : "split");
+    const loss = match?.lossdb ?? match?.loss;
+    return {
+      num: row.num,
+      label: row.label,
+      groupId: match?.idx ?? match?.groupId ?? 2,
+      connectionType,
+      loss: connectionType === "input" ? "--------" : (loss ?? "0")
+    };
+  });
+}
+
+async function saveSplitterType(record, extra) {
+  const fields = { ...record, ...extra };
+  await api(`/api/material-types/${record.id}`, { method: "PUT", body: JSON.stringify({ fields }) });
+  Object.assign(record, extra);
+}
+
+function openSplitterStrands(record) {
+  let rows = splitterStrands(record);
+  let selected = null;
+  const title = `${String(record.description || record.name || "SPLITTER").toUpperCase()} - STRANDS`;
+  openPanel(title, `
+    <div class="type-table">
+      <div class="type-toolbar">
+        <button type="button" id="strand-refresh" title="Refresh">↻</button>
+        ${can("types", "edit") ? `<button type="button" id="strand-add" title="Add">+</button>` : ""}
+        ${can("types", "delete") ? `<button type="button" id="strand-drop" title="Delete">Delete</button>` : ""}
+      </div>
+      <div class="type-grid-wrap">
+        <table class="type-grid">
+          <thead><tr><th>#</th><th>Label</th><th>Term. Type</th></tr></thead>
+          <tbody class="type-grid-body"></tbody>
+        </table>
+      </div>
+    </div>`, true);
+  const win = $("float-panel");
+  win.classList.add("strand-win");
+  const body = win.querySelector(".win-body");
+  const draw = () => {
+    const terms = splitterTermTypes(rows);
+    body.querySelector(".type-grid-body").innerHTML = rows.map((row, index) => `<tr data-row="${index}" class="${selected === index ? "selected" : ""}">
+      <td>${escapeHtml(row.num)}</td>
+      <td><input data-field="label" value="${escapeHtml(row.label)}"></td>
+      <td><select data-field="termType">${terms.map((term) => `<option value="${escapeHtml(term)}" ${term === row.termType ? "selected" : ""}>${escapeHtml(term)}</option>`).join("")}</select></td>
+    </tr>`).join("");
+    body.querySelectorAll(".type-grid-body tr").forEach((tr) => {
+      const index = Number(tr.dataset.row);
+      tr.onclick = () => {
+        selected = index;
+        body.querySelectorAll(".type-grid-body tr").forEach((item) => item.classList.toggle("selected", item === tr));
+      };
+      tr.querySelectorAll("input, select").forEach((control) => {
+        control.onchange = async () => {
+          rows[index][control.dataset.field] = control.value;
+          try {
+            await saveSplitterType(record, { strands: rows });
+          } catch (error) {
+            toast(error.message || "The strand was not saved.");
+          }
+        };
+      });
+    });
+  };
+  draw();
+  body.querySelector("#strand-refresh").onclick = () => {
+    rows = splitterStrands(record);
+    selected = null;
+    draw();
+  };
+  const add = body.querySelector("#strand-add");
+  if (add) add.onclick = async () => {
+    const outputs = rows.filter((row) => String(row.label).startsWith("Output")).length;
+    rows.push({
+      num: rows.length + 1,
+      label: rows.length ? `Output ${outputs + 1}` : "Input",
+      termType: "pigtail"
+    });
+    rows.forEach((row, index) => { row.num = index + 1; });
+    selected = rows.length - 1;
+    try {
+      await saveSplitterType(record, { strands: rows });
+      draw();
+    } catch (error) {
+      toast(error.message || "The strand was not saved.");
+    }
+  };
+  const drop = body.querySelector("#strand-drop");
+  if (drop) drop.onclick = async () => {
+    if (selected == null) {
+      toast("Select a strand");
+      return;
+    }
+    rows.splice(selected, 1);
+    rows.forEach((row, index) => { row.num = index + 1; });
+    selected = null;
+    try {
+      await saveSplitterType(record, { strands: rows });
+      draw();
+    } catch (error) {
+      toast(error.message || "The strand was not deleted.");
+    }
+  };
+}
+
+function openSplitterConnectivity(record) {
+  let rows = splitterConnections(record);
+  const title = `${String(record.description || record.xName || "SPLITTER").toUpperCase()} - ${String(record.manufacturer || "").toUpperCase()} - ${String(record.model_number || "none").toUpperCase()} - CONNECTIVITY`;
+  const strandOptions = () => rows.map((row) => `<option value="${escapeHtml(row.label)}">${escapeHtml(row.num)}: ${escapeHtml(row.label)}</option>`).join("");
+  openPanel(title, `
+    <div class="type-table splitter-conn">
+      <div class="type-toolbar conn-fields">
+        <label>Input Strand:<select id="conn-in">${strandOptions()}</select></label>
+        <label>Output Strand:<select id="conn-out"><option value=""></option>${strandOptions()}</select></label>
+        <label>Connection Type:<select id="conn-type"><option>Splitter</option><option>split</option><option>input</option></select></label>
+        <label>Loss dB:<input id="conn-loss" value="0.0"></label>
+      </div>
+      <div class="type-grid-wrap">
+        <table class="type-grid">
+          <thead><tr><th>#: Label</th><th>Connection Group ID</th><th>Connection Type</th><th>Loss Ratio (db)</th></tr></thead>
+          <tbody class="type-grid-body"></tbody>
+        </table>
+      </div>
+    </div>`, true);
+  const win = $("float-panel");
+  win.classList.add("conn-win");
+  const body = win.querySelector(".win-body");
+  const draw = () => {
+    body.querySelector(".type-grid-body").innerHTML = rows.map((row) => `<tr data-label="${escapeHtml(row.label)}">
+      <td>${escapeHtml(row.num)}: ${escapeHtml(row.label)}</td>
+      <td>${escapeHtml(row.groupId)}</td>
+      <td>${escapeHtml(row.connectionType)}</td>
+      <td>${escapeHtml(row.loss)}</td>
+    </tr>`).join("");
+  };
+  const apply = async () => {
+    const output = body.querySelector("#conn-out").value;
+    if (!output) return;
+    const typeValue = body.querySelector("#conn-type").value;
+    const loss = body.querySelector("#conn-loss").value;
+    const row = rows.find((item) => item.label === output);
+    if (!row) return;
+    row.connectionType = typeValue === "Splitter" ? "split" : typeValue;
+    row.loss = loss;
+    row.groupId = 2;
+    try {
+      await saveSplitterType(record, { connections: rows, strands: splitterStrands(record) });
+      draw();
+    } catch (error) {
+      toast(error.message || "The connection was not saved.");
+    }
+  };
+  draw();
+  body.querySelector("#conn-out").onchange = apply;
+  body.querySelector("#conn-type").onchange = apply;
+  body.querySelector("#conn-loss").onchange = apply;
+}
+
+function openTypeEditor(spec, record, rows) {
+  const creating = !record;
+  const nextId = creating
+    ? Math.max(0, ...rows.map((row) => Number(row[spec.idField] ?? row.xId ?? -1)).filter((value) => Number.isFinite(value))) + 1
+    : Number(record[spec.idField] ?? record.xId ?? 0);
+  const values = { ...(record || {}) };
+  if (creating) {
+    values[spec.idField] = nextId;
+    values.xId = nextId;
+    values.xType = spec.key;
+  }
+  const control = (field) => {
+    const current = materialTypeValue(values, field);
+    const locked = field === spec.idField;
+    const options = materialTypeOptions(spec, field, current);
+    if (options) {
+      return `<select name="${escapeHtml(field)}" ${locked ? "disabled" : ""}>${options.map((option) => `<option value="${escapeHtml(option)}" ${option === current ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select>`;
+    }
+    return `<input name="${escapeHtml(field)}" type="text" value="${escapeHtml(current)}" ${locked ? "readonly" : ""}>`;
+  };
+  openPanel(`${spec.label.toUpperCase()} (${nextId})`, `
+    <form id="type-form" class="type-form attr-editor">
+      ${spec.fields.map((field) => `<div class="attr-row"><label>${escapeHtml(field)}</label>${control(field)}</div>`).join("")}
+      <p class="attr-note"></p>
+      <div class="attr-footer">
+        <button type="button" class="attr-cancel">Cancel</button>
+        ${(creating ? can("types", "create") : can("types", "edit")) ? `<button class="primary" type="submit">Save</button>` : ""}
+        ${!creating && can("types", "delete") ? `<button type="button" id="type-delete">Delete</button>` : ""}
+      </div>
+    </form>`);
+  const form = $("type-form");
+  const note = (text) => {
+    const el = form.querySelector(".attr-note");
+    if (el) el.textContent = text || "";
+  };
+  form.querySelector(".attr-cancel").onclick = () => closeWindow(form.closest(".float-win"));
+  const remove = form.querySelector("#type-delete");
+  if (remove) {
+    remove.onclick = async () => {
+      try {
+        await api(`/api/material-types/${record.id}`, { method: "DELETE" });
+        await refreshBackendSettings();
+        closeWindow(form.closest(".float-win"));
+        openTypeTable(spec.key);
+      } catch (error) {
+        note(error.message || "The record was not deleted.");
+      }
+    };
+  }
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.target).entries());
+    const fields = { ...values };
+    for (const field of spec.fields) {
+      let value = data[field];
+      if (MATERIAL_TYPE_NUMBERS.has(field)) value = value === "" ? null : Number(value);
+      fields[field] = value;
+    }
+    fields.xType = spec.key;
+    fields.xId = Number(fields[spec.idField]);
+    fields.xName = String(fields.name || fields.description || fields.product_description || "").trim();
+    try {
+      if (creating) {
+        await api(`/api/material-types/${spec.key}`, {
+          method: "POST",
+          body: JSON.stringify({ networkId: state.network.id, fields })
+        });
+      } else {
+        await api(`/api/material-types/${record.id}`, {
+          method: "PUT",
+          body: JSON.stringify({ fields })
+        });
+      }
+      await refreshBackendSettings();
+      closeWindow(form.closest(".float-win"));
+      toast("Save Successful");
+      openTypeTable(spec.key);
+    } catch (error) {
+      note(error.message || "The change was not saved.");
+    }
+  };
+}
+
+function ospiCssColor(value) {
+  let color = String(value || "#000000").trim();
+  if (color[0] !== "#") color = `#${color}`;
+  if (/^#[0-9a-fA-F]{3}$/.test(color)) {
+    return `#${color[1]}${color[1]}${color[2]}${color[2]}${color[3]}${color[3]}`;
+  }
+  if (/^#[0-9a-fA-F]{8}$/.test(color)) return color.slice(0, 7);
+  return color;
+}
+
+function ospiFields(ospstyle) {
+  const parts = Array.isArray(ospstyle) ? ospstyle.map((item) => String(item ?? "")) : [];
+  const kind = parts[0] === "L" || parts[0] === "PT" ? parts[0] : "P";
+  if (kind === "L") {
+    const skip = parts.length >= 5 && parts[2] === "";
+    return {
+      kind,
+      fill: "",
+      color: parts[1] || "#000000",
+      width: skip ? (parts[3] || "2") : (parts[2] || "2"),
+      pattern: skip ? (parts[4] || "") : (parts[3] || "")
+    };
+  }
+  return {
+    kind,
+    fill: parts[1] || "#909090",
+    color: parts[2] || "#000000",
+    width: parts[3] || "2",
+    pattern: parts[4] || ""
+  };
+}
+
+function ospiSerialize(kind, fields) {
+  const pattern = String(fields.pattern || "").replace(/[\[\]]/g, "");
+  if (kind === "L") return ["L", fields.color || "#000000", String(fields.width || "2"), pattern];
+  if (kind === "PT") return ["PT", fields.color || "#909090", fields.icon || "fas fa-circle"];
+  return ["P", fields.fill || "#909090", fields.color || "#000000", String(fields.width || "2"), pattern];
+}
+
+function ospiPatternValue(pattern) {
+  const raw = String(pattern || "").replace(/[\[\]]/g, "").trim();
+  if (!raw || raw === "0") return "[]";
+  return `[${raw}]`;
+}
+
+function ospiPatternOptionsHtml(kind, selected) {
+  const current = ospiPatternValue(selected);
+  const options = kind === "L" ? OSPI_PATTERN_OPTIONS.filter((item) => item[0] !== "[0]") : OSPI_PATTERN_OPTIONS;
+  const hasCurrent = options.some((item) => item[0] === current);
+  return options.map(([value, label]) =>
+    `<option value="${escapeHtml(value)}" ${value === current || (!hasCurrent && value === "[]" && !selected) ? "selected" : ""}>${escapeHtml(label).replace(/ /g, "&nbsp;")}</option>`
+  ).join("");
+}
+
+function closeOspiPalette() {
+  document.querySelectorAll(".ospi-palette").forEach((el) => el.remove());
+}
+
+function ospiRgbToHsv(r, g, b) {
+  r /= 255;
+  g /= 255;
+  b /= 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s: max ? d / max : 0, v: max };
+}
+
+function ospiHsvToHex(h, s, v) {
+  const c = v * s;
+  const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+  const m = v - c;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (h < 60) { r = c; g = x; }
+  else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; }
+  else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  const hex = (n) => Math.round((n + m) * 255).toString(16).padStart(2, "0");
+  return `#${hex(r)}${hex(g)}${hex(b)}`;
+}
+
+function ospiHexToHsv(value) {
+  const color = ospiCssColor(value);
+  return ospiRgbToHsv(
+    parseInt(color.slice(1, 3), 16) || 0,
+    parseInt(color.slice(3, 5), 16) || 0,
+    parseInt(color.slice(5, 7), 16) || 0
+  );
+}
+
+function openOspiPalette(anchor, current, onPick) {
+  closeOspiPalette();
+  const original = ospiCssColor(current);
+  let hsv = ospiHexToHsv(original);
+  const palette = document.createElement("div");
+  palette.className = "ospi-palette sp-container";
+  palette.innerHTML = `<div class="sp-palette-container">
+      <div class="sp-palette">${OSPI_PALETTE.map((row) =>
+        `<div class="sp-palette-row">${row.map((color) =>
+          `<span class="sp-thumb-el" data-color="${color}" title="${color}"><span class="sp-thumb-inner" style="background-color:${ospiCssColor(color)}"></span></span>`
+        ).join("")}</div>`
+      ).join("")}</div>
+    </div>
+    <div class="sp-picker-container">
+      <div class="sp-top">
+        <div class="sp-color">
+          <div class="sp-sat"><div class="sp-val"><div class="sp-dragger"></div></div></div>
+        </div>
+        <div class="sp-hue"><div class="sp-slider"></div></div>
+      </div>
+      <div class="sp-input-container"><input type="text" class="sp-input" maxlength="9"></div>
+      <div class="sp-initial">
+        <span class="sp-initial-new"></span>
+        <span class="sp-initial-old" style="background-color:${original}"></span>
+      </div>
+      <div class="sp-button-container">
+        <a class="sp-cancel" href="#">cancel</a>
+        <button type="button" class="sp-choose">choose</button>
+      </div>
+    </div>`;
+  document.body.appendChild(palette);
+  const rect = anchor.getBoundingClientRect();
+  palette.style.left = `${Math.min(rect.left, window.innerWidth - 380)}px`;
+  palette.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 280)}px`;
+  const hex = palette.querySelector(".sp-input");
+  const colorBox = palette.querySelector(".sp-color");
+  const satBox = palette.querySelector(".sp-sat");
+  const hueBox = palette.querySelector(".sp-hue");
+  const dragger = palette.querySelector(".sp-dragger");
+  const slider = palette.querySelector(".sp-slider");
+  const preview = palette.querySelector(".sp-initial-new");
+  const storeColor = (value) => `${ospiCssColor(value)}ff`;
+  const paint = () => {
+    const color = ospiHsvToHex(hsv.h, hsv.s, hsv.v);
+    hex.value = color;
+    colorBox.style.backgroundColor = ospiHsvToHex(hsv.h, 1, 1);
+    dragger.style.left = `${hsv.s * 100}%`;
+    dragger.style.top = `${(1 - hsv.v) * 100}%`;
+    slider.style.top = `${(hsv.h / 360) * 100}%`;
+    preview.style.backgroundColor = color;
+    palette.querySelectorAll(".sp-thumb-el").forEach((thumb) => {
+      thumb.classList.toggle("sp-thumb-active", ospiCssColor(thumb.dataset.color).toLowerCase() === color.toLowerCase());
+    });
+  };
+  const choose = (value) => {
+    onPick(storeColor(value || ospiHsvToHex(hsv.h, hsv.s, hsv.v)));
+    closeOspiPalette();
+  };
+  paint();
+  const drag = (target, move) => {
+    const run = (event) => {
+      event.preventDefault();
+      move(event);
+      paint();
+    };
+    const stop = () => {
+      document.removeEventListener("mousemove", run);
+      document.removeEventListener("mouseup", stop);
+    };
+    document.addEventListener("mousemove", run);
+    document.addEventListener("mouseup", stop);
+  };
+  satBox.onmousedown = (event) => {
+    const move = (ev) => {
+      const box = satBox.getBoundingClientRect();
+      hsv.s = Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width));
+      hsv.v = 1 - Math.min(1, Math.max(0, (ev.clientY - box.top) / box.height));
+    };
+    move(event);
+    paint();
+    drag(satBox, move);
+  };
+  hueBox.onmousedown = (event) => {
+    const move = (ev) => {
+      const box = hueBox.getBoundingClientRect();
+      hsv.h = Math.min(359, Math.max(0, ((ev.clientY - box.top) / box.height) * 360));
+    };
+    move(event);
+    paint();
+    drag(hueBox, move);
+  };
+  palette.querySelectorAll(".sp-thumb-el").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      hsv = ospiHexToHsv(button.dataset.color);
+      paint();
+    };
+  });
+  hex.onkeydown = (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      hsv = ospiHexToHsv(hex.value);
+      choose(hex.value);
+    }
+  };
+  hex.onchange = () => {
+    hsv = ospiHexToHsv(hex.value);
+    paint();
+  };
+  palette.querySelector(".sp-choose").onclick = () => choose(hex.value);
+  palette.querySelector(".sp-cancel").onclick = (event) => {
+    event.preventDefault();
+    closeOspiPalette();
+  };
+  const dismiss = (event) => {
+    if (palette.contains(event.target) || event.target === anchor) return;
+    closeOspiPalette();
+    document.removeEventListener("mousedown", dismiss, true);
+  };
+  document.addEventListener("mousedown", dismiss, true);
+}
+
+async function showOspiStyles(typeKey) {
+  const canEdit = can("types", "save") || can("types", "edit");
+  let win = document.querySelector("main .float-win.ospi-style-win");
+  if (!win) {
+    openPanel("OSPI Styles", `
+      <div class="attr-split ospi-style-split">
+        <div class="attr-split-list" id="ospi-style-object-list"></div>
+        <div class="attr-split-main">
+          <div class="type-table ospi-style-table">
+            <div class="type-toolbar">
+              <button type="button" id="ospi-style-mode">Using OSPStyle</button>
+              ${canEdit ? `<button type="button" id="ospi-style-save" title="Save"><svg viewBox="0 0 512 512" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464A256 256 0 1 0 256 0a256 256 0 1 0 0 512zM363.3 203.3c6.2-6.2 6.2-16.4 0-22.6s-16.4-6.2-22.6 0L224 297.4l-52.7-52.7c-6.2-6.2-16.4-6.2-22.6 0s-6.2 16.4 0 22.6l64 64c6.2 6.2 16.4 6.2 22.6 0l128-128z"/></svg>Save</button>
+              <button type="button" id="ospi-style-default">Default</button>` : ""}
+              <button type="button" id="ospi-style-cancel" title="Cancel"><svg viewBox="0 0 512 512" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464A256 256 0 1 0 256 0a256 256 0 1 0 0 512zM175 175c-9.4 9.4-9.4 24.6 0 33.9l47 47-47 47c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l47-47 47 47c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-47-47 47-47c9.4-9.4 9.4-24.6 0-33.9s-24.6-9.4-33.9 0l-47 47-47-47c-9.4-9.4-24.6-9.4-33.9 0z"/></svg>Cancel</button>
+            </div>
+            <div class="ospi-style-form" id="ospi-style-form"></div>
+          </div>
+        </div>
+      </div>`, true);
+    win = $("float-panel");
+    win?.classList.add("type-win", "ospi-style-win", "attr-def-win");
+  } else {
+    bringWindow(win);
+  }
+  if (!win) return;
+  if (!win._ospi) {
+    try {
+      const loaded = await api("/api/ospi-styles");
+      win._ospi = {
+        rows: loaded,
+        selected: "",
+        render: Number(loaded[0]?.render) === 0 ? 0 : 1
+      };
+    } catch (error) {
+      toast(error.message || "OSPI Styles were not found.");
+      return;
+    }
+  }
+  const rows = win._ospi.rows;
+  const selectedKey = typeKey && rows.some((row) => row.xType === typeKey)
+    ? typeKey
+    : (win._ospi.selected || rows[0]?.xType || OSPI_STYLE_MENU[0][0]);
+  win._ospi.selected = selectedKey;
+  const swatch = (field, color, enabled) =>
+    `<div class="ospi-swatch form-control style-color" data-field="${field}" ${enabled ? "" : "data-disabled=1"} style="background:${ospiCssColor(color)}" data-color="${escapeHtml(ospiCssColor(color))}" title="${escapeHtml(ospiCssColor(color))}"></div>`;
+  const draw = () => {
+    const list = win.querySelector("#ospi-style-object-list");
+    const form = win.querySelector("#ospi-style-form");
+    if (!list || !form) return;
+    list.innerHTML = OSPI_STYLE_MENU.map(([key, name]) =>
+      `<button type="button" data-ospi-pick="${escapeHtml(key)}" class="${key === win._ospi.selected ? "selected" : ""}">${navIcon(iconForLabel(name) || key)}${escapeHtml(name)}</button>`
+    ).join("");
+    list.querySelectorAll("[data-ospi-pick]").forEach((button) => {
+      button.onclick = () => {
+        win._ospi.selected = button.dataset.ospiPick;
+        draw();
+      };
+    });
+    const modeBtn = win.querySelector("#ospi-style-mode");
+    if (modeBtn) modeBtn.textContent = win._ospi.render === 0 ? "Using MIStyle" : "Using OSPStyle";
+    const row = rows.find((item) => item.xType === win._ospi.selected) || rows[0];
+    if (!row) {
+      form.innerHTML = "";
+      return;
+    }
+    const fields = ospiFields(win._ospi.render === 0 ? (row.mistyle || row.ospstyle) : row.ospstyle);
+    const line = fields.kind === "L";
+    const typeName = row.name || (OSPI_STYLE_MENU.find(([key]) => key === row.xType) || [, row.xType])[1];
+    form.innerHTML = line ? `
+      <div class="ospi-style-head">
+        <span>Type</span><span>Line Color</span><span>Line Width</span><span>Pattern</span>
+      </div>
+      <div class="ospi-style-row" data-type="ospstyle" data-type2="L">
+        <div class="ospi-style-type">${navIcon(iconForLabel(typeName) || row.xType)} ${escapeHtml(typeName)}</div>
+        ${swatch("color", fields.color, canEdit)}
+        <input type="number" class="ospi-width" data-field="width" value="${escapeHtml(String(fields.width || "2"))}" ${canEdit ? "" : "disabled"}>
+        <select class="ospi-pattern" data-field="pattern" ${canEdit ? "" : "disabled"}>${ospiPatternOptionsHtml("L", fields.pattern)}</select>
+      </div>` : `
+      <div class="ospi-style-head">
+        <span>Type</span><span>Background</span><span>Border</span><span>Thickness</span><span>Pattern</span>
+      </div>
+      <div class="ospi-style-row" data-type="ospstyle" data-type2="P">
+        <div class="ospi-style-type">${navIcon(iconForLabel(typeName) || row.xType)} ${escapeHtml(typeName)}</div>
+        ${swatch("fill", fields.fill, canEdit)}
+        ${swatch("color", fields.color, canEdit)}
+        <input type="number" class="ospi-width" data-field="width" value="${escapeHtml(String(fields.width || "2"))}" ${canEdit ? "" : "disabled"}>
+        <select class="ospi-pattern" data-field="pattern" ${canEdit ? "" : "disabled"}>${ospiPatternOptionsHtml("P", fields.pattern)}</select>
+      </div>`;
+    form.querySelectorAll("input, select").forEach((control) => {
+      const apply = () => {
+        const current = rows.find((item) => item.xType === win._ospi.selected);
+        if (!current) return;
+        const next = ospiFields(win._ospi.render === 0 ? (current.mistyle || current.ospstyle) : current.ospstyle);
+        if (control.dataset.field === "pattern") {
+          next.pattern = String(control.value || "").replace(/[\[\]]/g, "");
+          if (next.pattern === "0") next.pattern = "";
+        } else {
+          next[control.dataset.field] = control.value;
+        }
+        if (win._ospi.render === 0) current.mistyle = ospiSerialize(next.kind, next);
+        else current.ospstyle = ospiSerialize(next.kind, next);
+      };
+      control.onchange = apply;
+      control.oninput = apply;
+    });
+    form.querySelectorAll(".ospi-swatch").forEach((button) => {
+      button.onclick = (event) => {
+        event.stopPropagation();
+        if (!canEdit || button.dataset.disabled) return;
+        const current = rows.find((item) => item.xType === win._ospi.selected);
+        if (!current) return;
+        openOspiPalette(button, button.dataset.color, (color) => {
+          const next = ospiFields(win._ospi.render === 0 ? (current.mistyle || current.ospstyle) : current.ospstyle);
+          next[button.dataset.field] = color;
+          if (win._ospi.render === 0) current.mistyle = ospiSerialize(next.kind, next);
+          else current.ospstyle = ospiSerialize(next.kind, next);
+          draw();
+        });
+      };
+    });
+  };
+  draw();
+  if (!win._ospi.bound) {
+    win._ospi.bound = true;
+    const cancel = win.querySelector("#ospi-style-cancel");
+    if (cancel) {
+      cancel.onclick = () => {
+        closeOspiPalette();
+        closePanel();
+      };
+    }
+    const mode = win.querySelector("#ospi-style-mode");
+    if (mode) {
+      mode.onclick = () => {
+        win._ospi.render = win._ospi.render === 0 ? 1 : 0;
+        draw();
+      };
+    }
+    const reset = win.querySelector("#ospi-style-default");
+    if (reset) {
+      reset.onclick = () => {
+        const current = win._ospi.rows.find((item) => item.xType === win._ospi.selected);
+        if (!current) return;
+        if (win._ospi.render === 0) {
+          current.mistyle = (OSPI_MI_STYLE_DEFAULTS[current.xType] || OSPI_STYLE_DEFAULTS[current.xType] || current.mistyle).slice();
+        } else {
+          current.ospstyle = (OSPI_STYLE_DEFAULTS[current.xType] || current.ospstyle).slice();
+        }
+        draw();
+      };
+    }
+    const save = win.querySelector("#ospi-style-save");
+    if (save) {
+      save.onclick = async () => {
+        try {
+          const result = await api("/api/ospi-styles", {
+            method: "PUT",
+            body: JSON.stringify({ networkId: state.network?.id, render: win._ospi.render, rows: win._ospi.rows })
+          });
+          if (result.styles) state.styles = result.styles;
+          await refreshBackendSettings();
+          loadFeatures();
+          toast("OSPI Styles saved.");
+        } catch (error) {
+          toast(error.message || "OSPI Styles were not saved.");
+        }
+      };
+    }
+  }
+}
+
+function customStylePatternValue(pattern) {
+  const raw = String(pattern ?? "").replace(/[\[\]]/g, "").trim();
+  if (!raw || raw === "0") return "[]";
+  return `[${raw}]`;
+}
+
+function customStylePatternOptionsHtml(selected) {
+  const current = customStylePatternValue(selected);
+  const hasCurrent = OSPI_PATTERN_OPTIONS.some((item) => item[0] === current);
+  return OSPI_PATTERN_OPTIONS.map(([value, label]) =>
+    `<option value="${escapeHtml(value)}" ${value === current || (!hasCurrent && value === "[]") ? "selected" : ""}>${escapeHtml(label).replace(/ /g, "&nbsp;")}</option>`
+  ).join("");
+}
+
+function customStyleFieldValue(field) {
+  return field === "cable.placement" ? "placement" : String(field || "");
+}
+
+async function customStyleValueChoices(win, xType, field) {
+  const property = customStyleFieldValue(field);
+  if (!property) return { kind: "text", values: [] };
+  const spec = MATERIAL_TYPES.find((item) => item.idField === property);
+  if (spec) {
+    if (!win._cs.types[spec.key]) {
+      try {
+        win._cs.types[spec.key] = await api(`/api/material-types/${spec.key}`);
+      } catch {
+        win._cs.types[spec.key] = [];
+      }
+    }
+    return {
+      kind: "select",
+      values: win._cs.types[spec.key].map((row) => String(row[spec.idField] ?? row.xId ?? row.id))
+    };
+  }
+  if (state.lookups[property]?.length) {
+    return { kind: "select", values: state.lookups[property].map((item) => item.value || item.label) };
+  }
+  const title = (THEME_MENU.find(([key]) => key === xType) || [])[1];
+  const editor = (attributeEditors()[title] || []).find((item) => item[0] === property);
+  if (editor && Array.isArray(editor[1])) return { kind: "select", values: editor[1] };
+  return { kind: "text", values: [] };
+}
+
+function customStyleValueHtml(choices, current, canEdit, ord) {
+  if (choices.kind === "text") {
+    return `<input type="text" class="form-control" data-cs-value name="selectValue${ord}" value="${escapeHtml(current || "")}" ${canEdit ? "" : "disabled"}>`;
+  }
+  const values = choices.values.map((item) => String(item));
+  if (current && !values.includes(String(current))) values.unshift(String(current));
+  if (!values.includes("")) values.unshift("");
+  return `<select class="form-control object-select" data-cs-value name="selectValue${ord}" ${canEdit ? "" : "disabled"}>${values.map((value) =>
+    `<option value="${escapeHtml(value)}" ${value === String(current || "") ? "selected" : ""}>${escapeHtml(value)}</option>`
+  ).join("")}</select>`;
+}
+
+async function showCustomStyles(typeKey) {
+  const canEdit = can("types", "save") || can("types", "edit");
+  let win = document.querySelector("main .float-win.custom-style-win");
+  if (!win) {
+    openPanel("Custom Styles", `
+      <div class="attr-split ospi-style-split">
+        <div class="attr-split-list" id="custom-style-object-list"></div>
+        <div class="attr-split-main">
+          <div class="type-table ospi-style-table">
+            <div class="type-toolbar">
+              ${canEdit ? `<button type="button" id="custom-style-save" title="Save"><svg viewBox="0 0 512 512" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464A256 256 0 1 0 256 0a256 256 0 1 0 0 512zM363.3 203.3c6.2-6.2 6.2-16.4 0-22.6s-16.4-6.2-22.6 0L224 297.4l-52.7-52.7c-6.2-6.2-16.4-6.2-22.6 0s-6.2 16.4 0 22.6l64 64c6.2 6.2 16.4 6.2 22.6 0l128-128z"/></svg>Save</button>
+              <button type="button" id="custom-style-cancel" title="Cancel"><svg viewBox="0 0 512 512" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464A256 256 0 1 0 256 0a256 256 0 1 0 0 512zM175 175c-9.4 9.4-9.4 24.6 0 33.9l47 47-47 47c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l47-47 47 47c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-47-47 47-47c9.4-9.4 9.4-24.6 0-33.9s-24.6-9.4-33.9 0l-47 47-47-47c-9.4-9.4-24.6-9.4-33.9 0z"/></svg>Cancel</button>
+              <button type="button" id="custom-style-add">Add new style</button>` : `<button type="button" id="custom-style-cancel" title="Cancel"><svg viewBox="0 0 512 512" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M256 48a208 208 0 1 1 0 416 208 208 0 1 1 0-416zm0 464A256 256 0 1 0 256 0a256 256 0 1 0 0 512zM175 175c-9.4 9.4-9.4 24.6 0 33.9l47 47-47 47c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l47-47 47 47c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-47-47 47-47c9.4-9.4 9.4-24.6 0-33.9s-24.6-9.4-33.9 0l-47 47-47-47c-9.4-9.4-24.6-9.4-33.9 0z"/></svg>Cancel</button>`}
+            </div>
+            <div class="custom-style-form" id="custom-style-form"></div>
+          </div>
+        </div>
+      </div>`, true);
+    win = $("float-panel");
+    win?.classList.add("type-win", "custom-style-win", "attr-def-win");
+  } else {
+    bringWindow(win);
+  }
+  if (!win) return;
+  if (!win._cs) win._cs = { cache: {}, types: {}, selected: "", active: -1 };
+  const swatch = (name, color, enabled) =>
+    `<div class="ospi-swatch form-control style-color" data-cs-${name} data-color="${escapeHtml(ospiCssColor(color))}" style="background:${ospiCssColor(color)}" title="${escapeHtml(ospiCssColor(color))}" ${enabled ? "" : "data-disabled=1"}></div>`;
+  const readRows = () => {
+    const payload = win._cs.cache[win._cs.selected];
+    if (!payload) return;
+    payload.rows = [...win.querySelectorAll(".custom-style-row")].map((row, index) => {
+      const kind = row.dataset.type2 === "L" ? "L" : "P";
+      const patternVal = customStylePatternValue(row.querySelector("[data-cs-pattern]")?.value).replace(/[\[\]]/g, "");
+      const fill = row.querySelector("[data-cs-fill]")?.dataset.color || "";
+      const color = row.querySelector("[data-cs-color]")?.dataset.color || "";
+      const width = String(row.querySelector("[data-cs-width]")?.value || "2");
+      return {
+        ord: index,
+        field: customStyleFieldValue(row.querySelector("[data-cs-field]")?.value),
+        value: String(row.querySelector("[data-cs-value]")?.value || ""),
+        ospstyle: kind === "L" ? ["L", color, width, patternVal] : ["P", fill, color, width, patternVal],
+        customobjid: Number(row.dataset.customobjid ?? -1),
+        customobjdefid: Number(row.dataset.customobjdefid ?? -1)
+      };
+    });
+  };
+  const draw = async () => {
+    const payload = win._cs.cache[win._cs.selected];
+    const list = win.querySelector("#custom-style-object-list");
+    const form = win.querySelector("#custom-style-form");
+    if (!list || !form || !payload) return;
+    list.innerHTML = THEME_MENU.map(([key, name]) =>
+      `<button type="button" data-cs-pick="${escapeHtml(key)}" class="${key === win._cs.selected ? "selected" : ""}">${navIcon(iconForLabel(name) || key)}${escapeHtml(name)}</button>`
+    ).join("");
+    list.querySelectorAll("[data-cs-pick]").forEach((button) => {
+      button.onclick = () => showCustomStyles(button.dataset.csPick);
+    });
+    const kind = payload.kind === "L" ? "L" : "P";
+    const fields = Array.isArray(payload.fields) ? payload.fields.slice() : [];
+    if (kind === "L" && payload.xType === "cab" && !fields.some((item) => item.property === "cable.placement" || item.property === "placement")) {
+      fields.unshift({ property: "cable.placement", caption: "placement" });
+    }
+    const head = kind === "L"
+      ? `<div class="custom-style-head cs-l"><span>Field</span><span>Value</span><span>Line Color</span><span>Line Width</span><span>Pattern</span><span>Remove</span></div>`
+      : `<div class="custom-style-head cs-p"><span>Field</span><span>Value</span><span>Background</span><span>Border</span><span>Width</span><span>Pattern</span><span>Remove</span></div>`;
+    const rowsHtml = [];
+    for (const [index, row] of (payload.rows || []).entries()) {
+      const style = ospiFields(row.ospstyle && row.ospstyle.length ? row.ospstyle : payload.defaultStyle);
+      const selectedField = row.field === "placement" && fields.some((item) => item.property === "cable.placement")
+        ? "cable.placement"
+        : (row.field || "");
+      if (selectedField && !fields.some((item) => item.property === selectedField)) {
+        fields.unshift({ property: selectedField, caption: selectedField });
+      }
+      const fieldOptions = [`<option value=""></option>`].concat(fields.map((item) =>
+        `<option value="${escapeHtml(item.property)}" ${item.property === selectedField ? "selected" : ""}>${escapeHtml(item.caption || item.property)}</option>`
+      ));
+      const choices = await customStyleValueChoices(win, payload.xType, selectedField);
+      rowsHtml.push(`<div class="custom-style-row${win._cs.active === index ? " selected" : ""}" data-type="ospstyle" data-type2="${kind}" data-ord="${index}" data-customobjid="${Number(row.customobjid ?? -1)}" data-customobjdefid="${Number(row.customobjdefid ?? -1)}">
+        <select class="form-control object-select" data-cs-field name="selectField${index}" ${canEdit ? "" : "disabled"}>${fieldOptions.join("")}</select>
+        <div class="custom-style-value" name="valueDiv${index}">${customStyleValueHtml(choices, row.value, canEdit, index)}</div>
+        ${kind === "L" ? swatch("color", style.color, canEdit) : `${swatch("fill", style.fill, canEdit)}${swatch("color", style.color, canEdit)}`}
+        <input type="number" class="ospi-width" data-cs-width name="widthInput" value="${escapeHtml(String(style.width || "2"))}" ${canEdit ? "" : "disabled"}>
+        <select class="ospi-pattern mono-font" data-cs-pattern name="pattern${index}" ${canEdit ? "" : "disabled"}>${customStylePatternOptionsHtml(style.pattern)}</select>
+        <button type="button" class="custom-style-remove" name="btnRemoveItem" title="Remove from list" ${canEdit ? "" : "disabled"}>x</button>
+      </div>`);
+    }
+    form.innerHTML = head + (rowsHtml.join("") || `<p class="muted">No custom styles.</p>`);
+    form.querySelectorAll(".custom-style-row").forEach((row, index) => {
+      const select = row.querySelector("[data-cs-pattern]");
+      const dataRow = (payload.rows || [])[index];
+      const style = ospiFields(dataRow?.ospstyle && dataRow.ospstyle.length ? dataRow.ospstyle : payload.defaultStyle);
+      if (!select) return;
+      const current = customStylePatternValue(style.pattern);
+      let match = [...select.options].findIndex((option) => option.value === current);
+      if (match < 0) match = [...select.options].findIndex((option) => option.value === "[]");
+      if (match >= 0) select.selectedIndex = match;
+    });
+    form.querySelectorAll(".custom-style-row").forEach((row) => {
+      row.onclick = (event) => {
+        if (event.target.closest("button, select, input, .ospi-swatch")) return;
+        win._cs.active = Number(row.dataset.ord);
+        form.querySelectorAll(".custom-style-row").forEach((item) => item.classList.toggle("selected", item === row));
+      };
+      const fieldSelect = row.querySelector("[data-cs-field]");
+      if (fieldSelect) {
+        fieldSelect.onchange = async () => {
+          const index = Number(row.dataset.ord);
+          const currentPayload = win._cs.cache[win._cs.selected];
+          if (!currentPayload?.rows[index]) return;
+          currentPayload.rows[index].field = customStyleFieldValue(fieldSelect.value);
+          currentPayload.rows[index].value = "";
+          const cell = row.querySelector(".custom-style-value");
+          if (!cell) return;
+          const choices = await customStyleValueChoices(win, currentPayload.xType, fieldSelect.value);
+          cell.innerHTML = customStyleValueHtml(choices, "", canEdit, index);
+          const valueControl = cell.querySelector("[data-cs-value]");
+          if (valueControl) {
+            valueControl.onchange = readRows;
+            valueControl.oninput = readRows;
+          }
+        };
+      }
+      row.querySelectorAll("[data-cs-value], [data-cs-width], [data-cs-pattern]").forEach((control) => {
+        control.onchange = readRows;
+        control.oninput = readRows;
+      });
+      row.querySelector(".custom-style-remove").onclick = (event) => {
+        event.stopPropagation();
+        if (!canEdit) return;
+        readRows();
+        const index = Number(row.dataset.ord);
+        payload.rows.splice(index, 1);
+        win._cs.active = -1;
+        draw();
+      };
+    });
+    form.querySelectorAll(".ospi-swatch").forEach((button) => {
+      button.onclick = (event) => {
+        event.stopPropagation();
+        if (!canEdit || button.dataset.disabled) return;
+        openOspiPalette(button, button.dataset.color, (color) => {
+          button.dataset.color = ospiCssColor(color);
+          button.style.background = ospiCssColor(color);
+          button.title = ospiCssColor(color);
+          readRows();
+        });
+      };
+    });
+  };
+  const loadType = async (xType) => {
+    if (win._cs.selected && win._cs.cache[win._cs.selected]) readRows();
+    if (!win._cs.cache[xType]) {
+      try {
+        win._cs.cache[xType] = await api(`/api/custom-styles/${encodeURIComponent(xType)}`);
+      } catch (error) {
+        toast(error.message || "Custom styles were not found.");
+        return;
+      }
+    }
+    win._cs.selected = xType;
+    win._cs.active = -1;
+    await draw();
+  };
+  const selectedKey = typeKey && THEME_MENU.some(([key]) => key === typeKey)
+    ? typeKey
+    : (win._cs.selected || THEME_MENU[0][0]);
+  await loadType(selectedKey);
+  if (!win._cs.bound) {
+    win._cs.bound = true;
+    const cancel = win.querySelector("#custom-style-cancel");
+    if (cancel) {
+      cancel.onclick = () => {
+        closeOspiPalette();
+        closePanel();
+      };
+    }
+    const add = win.querySelector("#custom-style-add");
+    if (add) {
+      add.onclick = () => {
+        const payload = win._cs.cache[win._cs.selected];
+        if (!payload || !canEdit) return;
+        readRows();
+        payload.rows.push({
+          field: "",
+          value: "",
+          ospstyle: (payload.defaultStyle || []).slice(),
+          customobjid: -1,
+          customobjdefid: -1
+        });
+        win._cs.active = payload.rows.length - 1;
+        draw();
+      };
+    }
+    const save = win.querySelector("#custom-style-save");
+    if (save) {
+      save.onclick = async () => {
+        readRows();
+        const selected = win._cs.selected;
+        const payload = win._cs.cache[selected];
+        if (!payload) return;
+        try {
+          for (const xType of Object.keys(win._cs.cache)) {
+            const item = win._cs.cache[xType];
+            const result = await api(`/api/custom-styles/${encodeURIComponent(xType)}`, {
+              method: "PUT",
+              body: JSON.stringify({ networkId: state.network?.id, rows: item.rows || [] })
+            });
+            win._cs.cache[xType] = {
+              ...item,
+              ...result,
+              rows: Array.isArray(result.rows) ? result.rows : item.rows
+            };
+          }
+          await refreshBackendSettings();
+          toast("Custom Styles saved.");
+          await draw();
+        } catch (error) {
+          toast(error.message || "Custom styles were not saved.");
+        }
+      };
+    }
+  }
 }
 
 function showTheme(xType) {
@@ -6540,37 +8865,176 @@ function renderLegend() {
   });
 }
 
-function showAttributes(typeName) {
-  const fields = (attributeEditors()[typeName]) || [];
-  const saved = (state.settings.defaultAttributes && state.settings.defaultAttributes[typeName]) || {};
-  const more = fields.some((field) => field[2]);
-  openPanel(`${typeName} - Default Attribute Editor`, `
-    <form id="default-attr-form">
-      ${fields.map(([name, options, hidden]) => `<div class="form-row${hidden ? " attr-more" : ""}" ${hidden ? "hidden" : ""}>
-        <label>${escapeHtml(name)}</label>
-        ${options
-          ? `<select name="${escapeHtml(name)}">${options.map((option) => `<option ${saved[name] === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select>`
-          : `<input name="${escapeHtml(name)}" value="${escapeHtml(saved[name] || "")}">`}
-      </div>`).join("")}
-      ${more ? `<div class="panel-actions"><button type="button" id="attr-more">Show More</button></div>` : ""}
-      ${can("attributes", "save") || can("attributes", "edit") ? `<div class="panel-actions"><button class="primary" type="submit">Update</button></div>` : `<p class="muted">Saving default attributes is turned off for your account.</p>`}
-    </form>`);
-  const form = $("panel-body").querySelector("form");
-  const toggle = form.querySelector("button[type=button]");
-  if (toggle) toggle.onclick = () => {
-    const open = toggle.textContent === "Show More";
-    form.querySelectorAll(".attr-more").forEach((row) => { row.hidden = !open; });
-    toggle.textContent = open ? "Show Less" : "Show More";
+async function showAttributes(typeName) {
+  const columns = [
+    ["fieldname", "Fieldname", "text", true],
+    ["caption", "Caption", "text", false],
+    ["fieldorder", "Field Order", "number", false],
+    ["defaultvalue", "Default Value", "text", false],
+    ["required", "Required", "check", false],
+    ["highlight", "Highlight", "check", false],
+    ["visible", "Visible", "check", false],
+    ["pattern", "Pattern", "text", false],
+    ["patternmessage", "Pattern Message", "text", false],
+    ["customdropdown", "Custom Dropdown", "check", false]
+  ];
+  const read = (row, field) => row[field] == null ? "" : String(row[field]);
+  const selectedName = ATTRIBUTE_MENU.includes(typeName) ? typeName : (ATTRIBUTE_MENU[0] || typeName);
+  let win = document.querySelector("main .float-win.attr-def-win");
+  if (!win) {
+    openPanel("TABLE ATTRIBUTES", `
+      <div class="attr-split">
+        <div class="attr-split-list" id="attr-object-list">
+          ${ATTRIBUTE_MENU.map((name) => `<button type="button" data-attr-pick="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join("")}
+        </div>
+        <div class="attr-split-main">
+          <div class="type-table attr-def-table">
+            <div class="type-toolbar attr-toolbar">
+              ${can("attributes", "save") || can("attributes", "edit") ? `<button type="button" id="attr-save" class="attr-tb-icon" title="Save" aria-label="Save"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7l-4-4zm-5 16a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM6 5h9v4H6V5z"/></svg></button>
+              <button type="button" id="attr-reset" class="attr-tb-icon" title="Reset" aria-label="Reset"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 6V3L8 7l4 4V8c2.8 0 5 2.2 5 5a5 5 0 0 1-8.9 3.1L6.7 17.5A7 7 0 0 0 19 13c0-3.9-3.1-7-7-7z"/></svg></button>
+              <button type="button" id="attr-update" class="attr-tb-icon" title="Update" aria-label="Update"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M17.6 6.4A8 8 0 1 0 19.5 13h-2.1A6 6 0 1 1 12 6c1.5 0 2.9.6 4 1.5L13 10h8V2l-3.4 4.4z"/></svg></button>` : ""}
+            </div>
+            <div class="type-grid-wrap">
+              <table class="type-grid attr-def-grid">
+                <thead><tr>${columns.map(([, caption]) => `<th>${escapeHtml(caption)}</th>`).join("")}</tr></thead>
+                <tbody class="type-grid-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>`, true);
+    win = $("float-panel");
+    win?.classList.add("type-win", "attr-def-win");
+  } else {
+    bringWindow(win);
+  }
+  if (!win) return;
+  win._attr = win._attr || { name: "", xType: "", rows: [], saved: [], selected: null };
+  const copyRows = (rows) => JSON.parse(JSON.stringify(rows || []));
+  const selectedRow = () => {
+    const index = win._attr.selected;
+    return Number.isFinite(index) ? win._attr.rows[index] : null;
   };
-  if (!form.querySelector("[type=submit]")) return;
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.target).entries());
-    state.settings.defaultAttributes = state.settings.defaultAttributes || {};
-    state.settings.defaultAttributes[typeName] = data;
-    await api("/api/settings", { method: "PUT", body: JSON.stringify({ defaultAttributes: state.settings.defaultAttributes }) });
-    closePanel();
+  const highlight = () => {
+    const body = win.querySelector(".type-grid-body");
+    if (!body) return;
+    body.querySelectorAll("tr[data-row]").forEach((tr) => {
+      tr.classList.toggle("selected", Number(tr.dataset.row) === win._attr.selected);
+    });
   };
+  const draw = () => {
+    const rows = win._attr.rows || [];
+    const body = win.querySelector(".type-grid-body");
+    if (!body) return;
+    body.innerHTML = rows.map((row, index) => `<tr data-row="${index}">${columns.map(([field, , kind, locked]) => {
+      const value = read(row, field);
+      if (kind === "check") {
+        return `<td class="attr-check-cell"><input type="checkbox" data-field="${escapeHtml(field)}" ${row[field] ? "checked" : ""} ${locked ? "disabled" : ""}></td>`;
+      }
+      return `<td><input type="${kind === "number" ? "number" : "text"}" data-field="${escapeHtml(field)}" value="${escapeHtml(value)}" ${locked ? "readonly" : ""}></td>`;
+    }).join("")}</tr>`).join("") || `<tr><td colspan="${columns.length}">No records.</td></tr>`;
+    body.querySelectorAll("tr[data-row]").forEach((tr) => {
+      tr.onclick = () => {
+        win._attr.selected = Number(tr.dataset.row);
+        highlight();
+      };
+    });
+    body.querySelectorAll("input").forEach((control) => {
+      const apply = () => {
+        const tr = control.closest("tr");
+        const index = Number(tr?.dataset.row);
+        if (!Number.isFinite(index) || !win._attr.rows[index]) return;
+        win._attr.selected = index;
+        if (control.type === "checkbox") win._attr.rows[index][control.dataset.field] = control.checked;
+        else if (control.type === "number") win._attr.rows[index][control.dataset.field] = control.value === "" ? null : Number(control.value);
+        else win._attr.rows[index][control.dataset.field] = control.value;
+        highlight();
+      };
+      control.onchange = apply;
+      control.oninput = apply;
+    });
+    highlight();
+  };
+  win.querySelector("#attr-object-list")?.querySelectorAll("[data-attr-pick]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.attrPick === selectedName);
+    btn.onclick = () => {
+      if (btn.dataset.attrPick !== win._attr.name) showAttributes(btn.dataset.attrPick);
+    };
+  });
+  const save = win.querySelector("#attr-save");
+  if (save) save.onclick = async () => {
+    const index = win._attr.selected;
+    const row = selectedRow();
+    if (!row) {
+      toast("Select a row.");
+      return;
+    }
+    try {
+      const saved = copyRows(win._attr.saved.length ? win._attr.saved : win._attr.rows);
+      saved[index] = copyRows([row])[0];
+      await api(`/api/table-attributes/${win._attr.xType}`, {
+        method: "PUT",
+        body: JSON.stringify({ networkId: state.network?.id, rows: saved })
+      });
+      win._attr.saved = saved;
+      await refreshBackendSettings();
+      toast("Save Successful");
+    } catch (error) {
+      toast(error.message || "The table attributes were not saved.");
+    }
+  };
+  const reset = win.querySelector("#attr-reset");
+  if (reset) reset.onclick = async () => {
+    const row = selectedRow();
+    if (!row) {
+      toast("Select a row.");
+      return;
+    }
+    const fieldname = String(row.fieldname || row.name || "");
+    try {
+      win._attr.rows = await api(`/api/table-attributes/${win._attr.xType}/reset`, {
+        method: "POST",
+        body: JSON.stringify({ fieldname })
+      });
+      win._attr.saved = copyRows(win._attr.rows);
+      const next = (win._attr.rows || []).findIndex((item) => String(item.fieldname || item.name || "") === fieldname);
+      win._attr.selected = next >= 0 ? next : null;
+      draw();
+      await refreshBackendSettings();
+      toast("Table attributes were reset.");
+    } catch (error) {
+      toast(error.message || "The table attributes were not reset.");
+    }
+  };
+  const update = win.querySelector("#attr-update");
+  if (update) update.onclick = async () => {
+    const keep = selectedRow() ? String(selectedRow().fieldname || selectedRow().name || "") : "";
+    try {
+      win._attr.rows = await api(`/api/table-attributes/${win._attr.xType}`);
+      win._attr.saved = copyRows(win._attr.rows);
+      if (keep) {
+        const next = (win._attr.rows || []).findIndex((item) => String(item.fieldname || item.name || "") === keep);
+        win._attr.selected = next >= 0 ? next : null;
+      }
+      draw();
+      await refreshBackendSettings();
+    } catch (error) {
+      toast(error.message || "Table attributes were not updated.");
+    }
+  };
+  const xType = TABLE_ATTRIBUTE_TYPES[selectedName] || selectedName;
+  if (win._attr.name !== selectedName) win._attr.selected = null;
+  win._attr.name = selectedName;
+  win._attr.xType = xType;
+  try {
+    win._attr.rows = await api(`/api/table-attributes/${xType}`);
+    win._attr.saved = copyRows(win._attr.rows);
+  } catch (error) {
+    win._attr.rows = [];
+    win._attr.saved = [];
+    toast(error.message || "Table attributes were not found.");
+  }
+  draw();
 }
 
 function showLayers() {
@@ -6967,9 +9431,13 @@ function userField(labelText, name, value, type, required) {
 
 function applyRoleDefaults(form) {
   const role = form.querySelector("#user-role").value;
-  const permissions = state.roleDefaults[role] || {};
+  const permissions = state.roleDefaults[role];
   form.querySelectorAll("[data-tab]").forEach((box) => {
-    box.checked = Boolean(permissions[box.dataset.tab] && permissions[box.dataset.tab][box.dataset.action]);
+    if (permissions) {
+      box.checked = Boolean(permissions[box.dataset.tab] && permissions[box.dataset.tab][box.dataset.action]);
+    } else {
+      box.checked = role !== "admin" && role !== "medianet_edit" && box.dataset.action === "view" && box.dataset.tab !== "users";
+    }
     box.disabled = false;
   });
   lockUserPermissions(form);
@@ -7186,12 +9654,72 @@ function renderActivityChart(typeRows) {
   bindChartTips($("report-activity-chart"));
 }
 
+const OSP_SETTING_DEFAULTS = {
+  "Line Highlight": "#00ff0087",
+  "Route Highlight": "#ffff0087",
+  "Work Order Highlight": "#f0802787",
+  "Highlight Stroke Width": "20",
+  "Line Off-Highlight": "#afffaf87",
+  "Route Off-Highlight": "#ffffaf87",
+  "Work Order Off-Highlight": "#ffd4b087",
+  "Off-Highlight Stroke Width": "20",
+  "Display Units": "m",
+  "Coordinate Format": "dd",
+  "New Access Point": "single",
+  "New Building": "single",
+  "New Cable Span": "single",
+  "New Doc": "single",
+  "New Duct Bank": "single",
+  "New Plan Line": "single",
+  "New Plan Point": "single",
+  "New Pole": "multi",
+  "New Slack Loop": "multi",
+  "New Splice Point": "multi",
+  "New Termination Point": "multi",
+  "New Building shape": "polygon",
+  "ISP View default display": "expanded",
+  "Attenuation (db/km)": ".5",
+  "Connector (db)": ".2",
+  "Splice (db)": ".6",
+  "style preference": "base",
+  "Building KMZ style": "shape",
+  "Access Point KMZ style": "shape",
+  "Enclosure KMZ style": "shape",
+  "Term Point KMZ style": "shape",
+  "Slack KMZ style": "shape"
+};
+
 function settingsChoice(name, options, selected) {
   return `<div class="form-row"><label>${escapeHtml(name)}</label><select name="${escapeHtml(name)}">${options.map((option) => `<option ${String(selected) === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select></div>`;
 }
 
+function settingsColorField(name, value, enabled) {
+  const color = value || "#00000087";
+  return `<div class="form-row"><label>${escapeHtml(name)}</label>
+    <div class="settings-color">
+      <input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(color)}">
+      <button type="button" class="ospi-swatch settings-swatch" data-settings-color="${escapeHtml(name)}" data-color="${escapeHtml(color)}" style="background:${ospiCssColor(color)}" title="${escapeHtml(color)}" ${enabled ? "" : "disabled data-disabled=1"}></button>
+    </div>
+  </div>`;
+}
+
 function showSettings() {
+  let win = document.querySelector("main .float-win.settings-win");
+  if (win) {
+    win.classList.remove("minimized");
+    bringWindow(win);
+    syncWindowDock();
+    return;
+  }
   const saved = state.settings.osp || {};
+  const settingValue = (name) => {
+    const current = saved[name];
+    if (current == null || current === "" || current === "on" || current === "off") {
+      return OSP_SETTING_DEFAULTS[name] ?? current;
+    }
+    return current;
+  };
+  const canEdit = can("preferences", "save");
   const flag = (name, fallback = false) => `<label class="check"><input type="checkbox" name="${escapeHtml(name)}" ${saved[name] === true || (saved[name] == null && fallback) ? "checked" : ""}> ${escapeHtml(name)}</label>`;
   openPanel("Settings", `
     <form id="settings-form">
@@ -7202,58 +9730,78 @@ function showSettings() {
         </select>
       </div>
       <h3>Map</h3>
-      ${settingsChoice("Line Highlight", ["on", "off"], saved["Line Highlight"] || "on")}
-      ${settingsChoice("Route Highlight", ["on", "off"], saved["Route Highlight"] || "on")}
-      ${settingsChoice("Work Order Highlight", ["on", "off"], saved["Work Order Highlight"] || "on")}
-      ${row("Highlight Stroke Width", "Highlight Stroke Width", saved["Highlight Stroke Width"] || "20", true)}
+      ${settingsColorField("Line Highlight", settingValue("Line Highlight"), canEdit)}
+      ${settingsColorField("Route Highlight", settingValue("Route Highlight"), canEdit)}
+      ${settingsColorField("Work Order Highlight", settingValue("Work Order Highlight"), canEdit)}
+      ${row("Highlight Stroke Width", "Highlight Stroke Width", settingValue("Highlight Stroke Width"), true)}
       ${flag("Enable Off-Highlighting")}
-      ${settingsChoice("Line Off-Highlight", ["on", "off"], saved["Line Off-Highlight"] || "on")}
-      ${settingsChoice("Route Off-Highlight", ["on", "off"], saved["Route Off-Highlight"] || "on")}
-      ${settingsChoice("Work Order Off-Highlight", ["on", "off"], saved["Work Order Off-Highlight"] || "on")}
-      ${row("Off-Highlight Stroke Width", "Off-Highlight Stroke Width", saved["Off-Highlight Stroke Width"] || "20", true)}
-      ${settingsChoice("Display Units", ["m", "ft"], saved["Display Units"] || "m")}
-      ${settingsChoice("Coordinate Format", ["dd", "dms"], saved["Coordinate Format"] || "dd")}
+      ${settingsColorField("Line Off-Highlight", settingValue("Line Off-Highlight"), canEdit)}
+      ${settingsColorField("Route Off-Highlight", settingValue("Route Off-Highlight"), canEdit)}
+      ${settingsColorField("Work Order Off-Highlight", settingValue("Work Order Off-Highlight"), canEdit)}
+      ${row("Off-Highlight Stroke Width", "Off-Highlight Stroke Width", settingValue("Off-Highlight Stroke Width"), true)}
+      ${settingsChoice("Display Units", ["m", "ft"], settingValue("Display Units"))}
+      ${settingsChoice("Coordinate Format", ["dd", "dms"], settingValue("Coordinate Format"))}
       ${flag("Zoom when show on Map")}
       ${flag("Include ISP items in Map Selection")}
       <h3>Map Edit Behavior</h3>
-      ${settingsChoice("New Access Point", ["single", "multi"], saved["New Access Point"] || "single")}
-      ${settingsChoice("New Building", ["single", "multi"], saved["New Building"] || "single")}
-      ${settingsChoice("New Cable Span", ["single", "multi"], saved["New Cable Span"] || "single")}
-      ${settingsChoice("New Doc", ["single", "multi"], saved["New Doc"] || "single")}
-      ${settingsChoice("New Duct Bank", ["single", "multi"], saved["New Duct Bank"] || "single")}
-      ${settingsChoice("New Plan Line", ["single", "multi"], saved["New Plan Line"] || "single")}
-      ${settingsChoice("New Plan Point", ["single", "multi"], saved["New Plan Point"] || "single")}
-      ${settingsChoice("New Pole", ["single", "multi"], saved["New Pole"] || "multi")}
-      ${settingsChoice("New Slack Loop", ["single", "multi"], saved["New Slack Loop"] || "multi")}
-      ${settingsChoice("New Splice Point", ["single", "multi"], saved["New Splice Point"] || "multi")}
-      ${settingsChoice("New Termination Point", ["single", "multi"], saved["New Termination Point"] || "multi")}
-      ${settingsChoice("New Building shape", ["rectangle", "polygon"], saved["New Building shape"] || "polygon")}
+      ${settingsChoice("New Access Point", ["single", "multi"], settingValue("New Access Point"))}
+      ${settingsChoice("New Building", ["single", "multi"], settingValue("New Building"))}
+      ${settingsChoice("New Cable Span", ["single", "multi"], settingValue("New Cable Span"))}
+      ${settingsChoice("New Doc", ["single", "multi"], settingValue("New Doc"))}
+      ${settingsChoice("New Duct Bank", ["single", "multi"], settingValue("New Duct Bank"))}
+      ${settingsChoice("New Plan Line", ["single", "multi"], settingValue("New Plan Line"))}
+      ${settingsChoice("New Plan Point", ["single", "multi"], settingValue("New Plan Point"))}
+      ${settingsChoice("New Pole", ["single", "multi"], settingValue("New Pole"))}
+      ${settingsChoice("New Slack Loop", ["single", "multi"], settingValue("New Slack Loop"))}
+      ${settingsChoice("New Splice Point", ["single", "multi"], settingValue("New Splice Point"))}
+      ${settingsChoice("New Termination Point", ["single", "multi"], settingValue("New Termination Point"))}
+      ${settingsChoice("New Building shape", ["rectangle", "polygon"], settingValue("New Building shape"))}
       <h3>Editor Options</h3>
       ${flag("Auto open Attribute Editor after new map object")}
-      ${settingsChoice("ISP View default display", ["expanded", "collapsed"], saved["ISP View default display"] || "expanded")}
+      ${settingsChoice("ISP View default display", ["expanded", "collapsed"], settingValue("ISP View default display"))}
       ${flag("Enable multiple search values")}
       ${flag("Export changes on Batch Update", true)}
       ${flag("Port Propagation on Batch Update", true)}
-      ${flag("Refresh controls during Propagation")}
+      ${flag("Refresh controls during Propagation", true)}
       ${flag("Auto close progress windows", true)}
       ${flag("Export results for progress windows", true)}
       ${flag("Show warning when modifying fibers with Saved Routes", true)}
       <h3>Default Loss Options</h3>
-      ${row("Attenuation (db/km)", "Attenuation (db/km)", saved["Attenuation (db/km)"] || ".5", true)}
-      ${row("Connector (db)", "Connector (db)", saved["Connector (db)"] || ".2", true)}
-      ${row("Splice (db)", "Splice (db)", saved["Splice (db)"] || ".6", true)}
+      ${row("Attenuation (db/km)", "Attenuation (db/km)", settingValue("Attenuation (db/km)"), true)}
+      ${row("Connector (db)", "Connector (db)", settingValue("Connector (db)"), true)}
+      ${row("Splice (db)", "Splice (db)", settingValue("Splice (db)"), true)}
       <h3>KMZ Export</h3>
-      ${settingsChoice("style preference", ["base", "theme"], saved["style preference"] || "base")}
-      ${settingsChoice("Building KMZ style", ["shape", "icon"], saved["Building KMZ style"] || "shape")}
-      ${settingsChoice("Access Point KMZ style", ["shape", "icon"], saved["Access Point KMZ style"] || "shape")}
-      ${settingsChoice("Enclosure KMZ style", ["shape", "icon"], saved["Enclosure KMZ style"] || "shape")}
-      ${settingsChoice("Term Point KMZ style", ["shape", "icon"], saved["Term Point KMZ style"] || "shape")}
-      ${settingsChoice("Slack KMZ style", ["shape", "icon"], saved["Slack KMZ style"] || "shape")}
-      ${can("preferences", "save") ? `<div class="panel-actions"><button class="primary" type="submit">Update</button></div>` : `<p class="muted">Saving settings is turned off for your account.</p>`}
+      ${settingsChoice("style preference", ["base", "theme"], settingValue("style preference"))}
+      ${settingsChoice("Building KMZ style", ["shape", "icon"], settingValue("Building KMZ style"))}
+      ${settingsChoice("Access Point KMZ style", ["shape", "icon"], settingValue("Access Point KMZ style"))}
+      ${settingsChoice("Enclosure KMZ style", ["shape", "icon"], settingValue("Enclosure KMZ style"))}
+      ${settingsChoice("Term Point KMZ style", ["shape", "icon"], settingValue("Term Point KMZ style"))}
+      ${settingsChoice("Slack KMZ style", ["shape", "icon"], settingValue("Slack KMZ style"))}
+      ${canEdit ? `<div class="panel-actions"><button class="primary" type="submit">Update</button></div>` : `<p class="muted">Saving settings is turned off for your account.</p>`}
     </form>`);
-  const settingsForm = $("panel-body").querySelector("form");
-  if (!can("preferences", "save")) {
-    settingsForm.querySelectorAll("input, select").forEach((field) => { field.disabled = true; });
+  win = $("float-panel");
+  win?.classList.add("settings-win");
+  const settingsForm = win?.querySelector("form") || $("panel-body").querySelector("form");
+  settingsForm.querySelectorAll("[data-settings-color]").forEach((button) => {
+    button.onclick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (button.disabled) return;
+      const hidden = button.parentElement.querySelector("input[type=hidden]");
+      openOspiPalette(button, hidden?.value || button.dataset.color, (picked) => {
+        const rgb = ospiCssColor(picked);
+        const prev = String(hidden?.value || button.dataset.color || "");
+        const alpha = /^#[0-9a-fA-F]{8}$/.test(prev) ? prev.slice(7, 9) : "87";
+        const next = `${rgb}${alpha}`;
+        if (hidden) hidden.value = next;
+        button.dataset.color = next;
+        button.style.background = ospiCssColor(next);
+        button.title = next;
+      });
+    };
+  });
+  if (!canEdit) {
+    settingsForm.querySelectorAll("input, select, button.settings-swatch").forEach((field) => { field.disabled = true; });
     settingsForm.onsubmit = (event) => event.preventDefault();
     return;
   }
@@ -7283,6 +9831,10 @@ function escapeHtml(value) {
 }
 
 $("reports-view").addEventListener("scroll", hideChartTip);
+$("app-brand")?.addEventListener("click", () => {
+  if (!state.user) return;
+  document.querySelector('[data-panel="preferences"]')?.classList.toggle("open");
+});
 $("logout").onclick = () => { sessionStorage.removeItem("osp_token"); location.reload(); };
 $("panel-close").onclick = closePanel;
 $("search-clear").onclick = () => { $("search").value = ""; $("search-results").innerHTML = ""; };

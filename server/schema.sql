@@ -161,3 +161,32 @@ CREATE TABLE IF NOT EXISTS strands (
   properties jsonb NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS strands_span_idx ON strands(span_id);
+
+CREATE TABLE IF NOT EXISTS patches (
+  id serial PRIMARY KEY,
+  network_id integer NOT NULL REFERENCES networks(id) ON DELETE CASCADE,
+  host_id integer NOT NULL REFERENCES features(id) ON DELETE CASCADE,
+  patchid integer NOT NULL,
+  patch_type text NOT NULL DEFAULT '',
+  length numeric,
+  units text NOT NULL DEFAULT 'unk',
+  from_feature_id integer REFERENCES features(id) ON DELETE SET NULL,
+  from_x_type text,
+  from_source_id integer,
+  from_port integer,
+  from_port_id integer,
+  from_group text,
+  from_fiber text,
+  from_label text,
+  to_feature_id integer REFERENCES features(id) ON DELETE SET NULL,
+  to_x_type text,
+  to_source_id integer,
+  to_port integer,
+  to_port_id integer,
+  to_group text,
+  to_fiber text,
+  to_label text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (network_id, patchid)
+);
+CREATE INDEX IF NOT EXISTS patches_host_idx ON patches(host_id);
